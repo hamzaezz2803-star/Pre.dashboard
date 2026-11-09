@@ -448,24 +448,31 @@ export function CompteursGestion({ role }: { role: string }) {
                           role="switch"
                           aria-checked={c.actif}
                           onClick={() => setABasculer(c)}
-                          className="group/switch inline-flex items-center gap-2 text-xs font-medium"
+                          className="group/switch inline-flex items-center gap-2.5 rounded-full text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                           title={c.actif ? "Cliquer pour désactiver" : "Cliquer pour activer"}
                           aria-label={`${c.libelle} : ${c.actif ? "actif" : "inactif"}`}
                         >
+                          {/* Piste de taille fixe ; le rond reste à l'intérieur et glisse de 16 px */}
                           <span
+                            aria-hidden="true"
                             className={cn(
-                              "relative h-5 w-9 shrink-0 rounded-full transition-colors",
-                              c.actif ? "bg-emerald-500" : "bg-muted-foreground/30"
+                              "flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors duration-200",
+                              c.actif
+                                ? "bg-emerald-500 group-hover/switch:bg-emerald-600"
+                                : "bg-muted-foreground/30 group-hover/switch:bg-muted-foreground/45"
                             )}
                           >
                             <span
                               className={cn(
-                                "absolute top-0.5 size-4 rounded-full bg-white shadow-sm transition-transform",
-                                c.actif ? "translate-x-[18px]" : "translate-x-0.5"
+                                "block size-4 rounded-full bg-white shadow-sm ring-1 ring-black/5 transition-transform duration-200",
+                                c.actif ? "translate-x-4" : "translate-x-0"
                               )}
                             />
                           </span>
-                          <span className={c.actif ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
+                          <span
+                            aria-hidden="true"
+                            className={cn("w-11 text-left", c.actif ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground")}
+                          >
                             {c.actif ? "Actif" : "Inactif"}
                           </span>
                         </button>
