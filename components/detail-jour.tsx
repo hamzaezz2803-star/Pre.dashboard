@@ -7,15 +7,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  History,
+  LineChart,
   Loader2,
+  Minus,
   Moon,
   RefreshCw,
   Search,
   Sigma,
+  Table2,
+  TrendingDown,
+  TrendingUp,
   User,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, Skeleton, fieldClass } from "@/components/ui/card";
@@ -61,6 +67,7 @@ type Periodicite = "JOUR" | "SEMAINE" | "MOIS";
 interface ValeurCompteur {
   id_compteur: string;
   libelle: string;
+  formule: string;
   actif: boolean;
   periodicite: Periodicite;
   periode_debut: string;
@@ -154,6 +161,10 @@ export function DetailJour() {
   const chargement = Boolean(pin) && reponse?.cle !== cle;
   const erreur = erreurAction ?? (reponse?.cle === cle ? reponse.erreur : null);
   const actualiser = useCallback(() => setVersion((v) => v + 1), []);
+
+  // Historique partagé : tendance des cartes (7 jours) et tableau / courbes (7 à 30 jours)
+  const [joursHistorique, setJoursHistorique] = useState(7);
+  const historique = useHistorique(pin, date, joursHistorique, version);
 
   const changer = useCallback(
     (maj: { pin?: string; date?: string }) => {
@@ -290,6 +301,8 @@ export function DetailJour() {
 
           <CarteCompteurs
             valeurs={affiche.valeurs}
+            historique={historique}
+            date={date}
             aRecalculer={Boolean(aRecalculer)}
             calcul={calcul}
             onCalculer={calculer}
@@ -298,9 +311,10 @@ export function DetailJour() {
           />
 
           <HistoriqueCompteurs
-            pin={pin}
+            historique={historique}
             date={date}
-            version={version}
+            jours={joursHistorique}
+            onJours={setJoursHistorique}
             compteursDuJour={affiche.valeurs.filter((v) => v.periodicite === "JOUR")}
             onChoisirJour={(jour) => changer({ date: jour })}
           />
@@ -573,10 +587,203 @@ function CartePointages({ pointages, date }: { pointages: Pointage[]; date: stri
   );
 }
 
-// ─── Compteurs ───────────────────────────────────────────────────────────────
+// ─── Historique : chargement partagé (cartes + tableau) ──────────────────────
+
+interface ValeurHistorique {
+  jour: string;
+  id_compteur: string;
+  libelle: string;
+  unite: string;
+  valeur: number | null;
+  statut: "OK" | "ERREUR" | "A_RECALCULER";
+  message: string | null;
+  perimee: boolean;
+}
+
+const DUREES_HISTORIQUE = [7, 14, 30];
+/** Jours affichés dans la courbe de chaque carte. */
+const JOURS_TENDANCE = 7;
+
+/** Charge l'historique journalier ; la clé (employé, période, version) rattache chaque réponse à sa demande. */
+function useHistorique(pin: string, date: string, jours: number, version: number) {
+  const debut = decaler(date, -(jours - 1));
+  const cle = `${pin}|${debut}|${date}|${version}`;
+  const [reponse, setReponse] = useState<{ cle: string; valeurs: ValeurHistorique[]; erreur: string | null } | null>(null);
+
+  useEffect(() => {
+    if (!pin) return;
+    let annule = false;
+    (async () => {
+      let suite: { valeurs: ValeurHistorique[]; erreur: string | null };
+      try {
+        const res = await fetch(`/api/employes/${encodeURIComponent(pin)}/compteurs?debut=${debut}&fin=${date}`, { cache: "no-store" });
+        const data = await lireReponse(res);
+        suite = res.ok ? { valeurs: data.valeurs || [], erreur: null } : { valeurs: [], erreur: data.error || "Historique indisponible." };
+      } catch {
+        suite = { valeurs: [], erreur: "Erreur réseau : historique indisponible." };
+      }
+      if (!annule) setReponse({ cle, ...suite });
+    })();
+    return () => {
+      annule = true;
+    };
+  }, [pin, debut, date, cle]);
+
+  const valeurs = useMemo(() => reponse?.valeurs ?? [], [reponse]);
+  const parCase = useMemo(() => new Map(valeurs.map((v) => [`${v.jour}|${v.id_compteur}`, v])), [valeurs]);
+  return {
+    valeurs,
+    parCase,
+    erreur: reponse?.cle === cle ? reponse.erreur : null,
+    chargement: Boolean(pin) && reponse?.cle !== cle,
+  };
+}
+
+type Historique = ReturnType<typeof useHistorique>;
+
+/** Série des `n` derniers jours (du plus ancien à `date`), null = valeur absente ou non calculable. */
+function serie(h: Historique, id: string, date: string, n: number) {
+  return Array.from({ length: n }, (_, i) => {
+    const jour = decaler(date, -(n - 1 - i));
+    const v = h.parCase.get(`${jour}|${id}`);
+    return { jour, valeur: v && v.statut === "OK" ? v.valeur : null };
+  });
+}
+
+function formaterEcart(ecart: number, unite: string) {
+  if (ecart === 0) return "=";
+  const texte = formaterValeur(Math.abs(ecart), unite);
+  return `${ecart > 0 ? "+" : "−"}${texte}`;
+}
+
+const LIBELLES_UNITES: Record<string, string> = {
+  minutes: "min",
+  heures: "h",
+  jours: "jours",
+  nombre: "nb",
+  pourcentage: "%",
+};
+
+// ─── Courbe (une seule série, une seule couleur) ─────────────────────────────
+
+/**
+ * Courbe d'un compteur sur plusieurs jours. Une valeur manquante coupe la ligne
+ * (jamais tracée à 0). La ligne zéro est affichée quand la série change de signe.
+ * Survol / focus : infobulle avec le jour et la valeur.
+ */
+function Courbe({
+  points,
+  unite,
+  hauteur,
+  compacte = false,
+  libelle,
+}: {
+  points: { jour: string; valeur: number | null }[];
+  unite: string;
+  hauteur: number;
+  compacte?: boolean;
+  libelle: string;
+}) {
+  const [survol, setSurvol] = useState<number | null>(null);
+  const largeur = 300;
+  const marge = compacte ? 4 : 8;
+  const connues = points.map((p) => p.valeur).filter((v): v is number => v !== null);
+
+  if (connues.length === 0) {
+    return (
+      <div className="flex items-center justify-center text-[11px] text-muted-foreground" style={{ height: hauteur }}>
+        Pas encore d&apos;historique
+      </div>
+    );
+  }
+
+  const min = Math.min(0, ...connues);
+  const max = Math.max(0, ...connues);
+  const etendue = max - min || 1;
+  const x = (i: number) => marge + (i * (largeur - 2 * marge)) / Math.max(points.length - 1, 1);
+  const y = (v: number) => marge + (1 - (v - min) / etendue) * (hauteur - 2 * marge);
+
+  // Segments continus entre valeurs connues
+  const segments: string[] = [];
+  let courant: string[] = [];
+  points.forEach((p, i) => {
+    if (p.valeur === null) {
+      if (courant.length) segments.push(courant.join(" "));
+      courant = [];
+    } else {
+      courant.push(`${courant.length ? "L" : "M"}${x(i).toFixed(1)},${y(p.valeur).toFixed(1)}`);
+    }
+  });
+  if (courant.length) segments.push(courant.join(" "));
+
+  const p = survol !== null ? points[survol] : null;
+  const pas = (largeur - 2 * marge) / Math.max(points.length - 1, 1);
+
+  return (
+    <div className="relative" style={{ height: hauteur }}>
+      <svg
+        viewBox={`0 0 ${largeur} ${hauteur}`}
+        preserveAspectRatio="none"
+        className="block h-full w-full overflow-visible"
+        role="img"
+        aria-label={`${libelle} : évolution sur ${points.length} jours`}
+        onMouseLeave={() => setSurvol(null)}
+      >
+        {min < 0 && max > 0 && (
+          <line x1={marge} x2={largeur - marge} y1={y(0)} y2={y(0)} stroke="var(--border)" strokeWidth={1} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+        )}
+        {survol !== null && (
+          <line x1={x(survol)} x2={x(survol)} y1={0} y2={hauteur} stroke="var(--muted-foreground)" strokeOpacity={0.35} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        )}
+        {segments.map((d, i) => (
+          <path key={i} d={d} fill="none" stroke="var(--primary)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        ))}
+        {/* Zones de survol plus larges que les points */}
+        {points.map((pt, i) => (
+          <rect
+            key={pt.jour}
+            x={x(i) - pas / 2}
+            y={0}
+            width={pas}
+            height={hauteur}
+            fill="transparent"
+            onMouseEnter={() => setSurvol(i)}
+          />
+        ))}
+      </svg>
+      {/* Points en HTML pour rester ronds malgré l'étirement du SVG */}
+      {points.map((pt, i) =>
+        pt.valeur === null ? null : (
+          <span
+            key={pt.jour}
+            className={cn(
+              "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-primary",
+              survol === i ? "size-2.5" : compacte ? "size-1.5 border-0" : "size-2"
+            )}
+            style={{ left: `${(x(i) / largeur) * 100}%`, top: `${(y(pt.valeur) / hauteur) * 100}%` }}
+          />
+        )
+      )}
+      {p && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-surface px-2 py-1 text-[11px] shadow-md"
+          style={{ left: `${Math.min(Math.max((x(survol!) / largeur) * 100, 15), 85)}%`, bottom: "100%" }}
+        >
+          <span className="text-muted-foreground first-letter:uppercase">{formaterJour(p.jour, { weekday: "short", day: "numeric", month: "short" })}</span>{" "}
+          <strong className="font-mono">{p.valeur === null ? "—" : formaterValeur(p.valeur, unite)}</strong>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Compteurs de la journée ─────────────────────────────────────────────────
 
 function CarteCompteurs({
   valeurs,
+  historique,
+  date,
   aRecalculer,
   calcul,
   chargement,
@@ -584,19 +791,33 @@ function CarteCompteurs({
   onActualiser,
 }: {
   valeurs: ValeurCompteur[];
+  historique: Historique;
+  date: string;
   aRecalculer: boolean;
   calcul: boolean;
   chargement: boolean;
   onCalculer: () => void;
   onActualiser: () => void;
 }) {
+  const nbOk = valeurs.filter((v) => v.statut === "OK").length;
+  const nbErreurs = valeurs.filter((v) => v.statut === "ERREUR").length;
+
   return (
     <Card>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
-        <h3 className="flex items-center gap-2 text-sm font-semibold">
-          <Sigma className="size-4 text-primary" aria-hidden="true" />
-          Compteurs
-        </h3>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+        <div>
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <Sigma className="size-4 text-primary" aria-hidden="true" />
+            Compteurs
+          </h3>
+          {valeurs.length > 0 && (
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              {nbOk} calculé(s)
+              {nbErreurs > 0 && <> · <span className="text-warning">{nbErreurs} non calculable(s)</span></>}
+              {valeurs.length - nbOk - nbErreurs > 0 && <> · {valeurs.length - nbOk - nbErreurs} à calculer</>}
+            </p>
+          )}
+        </div>
         <div className="flex gap-2">
           <Button variant="ghost" onClick={onActualiser} disabled={chargement} aria-label="Actualiser" className="px-2.5">
             <RefreshCw className={cn("size-4", chargement && "animate-spin")} aria-hidden="true" />
@@ -617,25 +838,30 @@ function CarteCompteurs({
             if (lignes.length === 0) return null;
             const { periode_debut: debut, periode_fin: fin } = lignes[0];
             return (
-              <section key={cle} aria-label={`Compteurs ${libelle.toLowerCase()}`} className="py-3">
-                <div className="flex items-baseline justify-between gap-2 px-4 pb-2 text-xs">
-                  <span className="font-semibold uppercase tracking-wider text-muted-foreground">{libelle}</span>
-                  <span className="text-muted-foreground">
+              <section key={cle} aria-label={`Compteurs ${libelle.toLowerCase()}`} className="py-4">
+                <div className="flex items-baseline justify-between gap-2 px-4 pb-3">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{libelle}</span>
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
                     {cle === "JOUR"
-                      ? formaterJour(debut, { day: "numeric", month: "short" })
+                      ? formaterJour(debut, { weekday: "short", day: "numeric", month: "short" })
                       : cle === "MOIS"
                         ? formaterJour(debut, { month: "long", year: "numeric" })
-                        : `du ${formaterJour(debut, { day: "numeric", month: "short" })} au ${formaterJour(fin, { day: "numeric", month: "short" })}`}
+                        : `${formaterJour(debut, { day: "numeric", month: "short" })} → ${formaterJour(fin, { day: "numeric", month: "short" })}`}
                   </span>
                 </div>
                 {/* Bande horizontale : défilement au doigt, à la molette (Maj) ou au clavier */}
                 <ul
                   tabIndex={0}
                   aria-label={`${libelle} : ${lignes.length} compteur(s), défilement horizontal`}
-                  className="flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex snap-x snap-mandatory gap-3 overflow-x-auto scroll-px-4 px-4 pb-2 pt-1 [scrollbar-width:thin] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {lignes.map((v) => (
-                    <CarteValeur key={`${v.id_compteur}-${cle}`} v={v} />
+                    <CarteValeur
+                      key={`${v.id_compteur}-${cle}`}
+                      v={v}
+                      tendance={cle === "JOUR" ? serie(historique, v.id_compteur, date, JOURS_TENDANCE) : null}
+                      chargementTendance={historique.chargement}
+                    />
                   ))}
                 </ul>
               </section>
@@ -647,205 +873,353 @@ function CarteCompteurs({
   );
 }
 
-function CarteValeur({ v }: { v: ValeurCompteur }) {
+function CarteValeur({
+  v,
+  tendance,
+  chargementTendance,
+}: {
+  v: ValeurCompteur;
+  tendance: { jour: string; valeur: number | null }[] | null;
+  chargementTendance: boolean;
+}) {
   const ok = v.statut === "OK" && v.valeur !== null;
+  // Écart avec la veille (compteurs journaliers, deux valeurs connues)
+  const veille = tendance && tendance.length >= 2 ? tendance[tendance.length - 2].valeur : null;
+  const ecart = ok && veille !== null ? v.valeur! - veille : null;
+
   return (
     <li
       className={cn(
-        "flex w-44 shrink-0 snap-start flex-col justify-between gap-2 rounded-lg border bg-surface p-3",
-        v.statut === "ERREUR" ? "border-warning/40" : "border-border",
+        "flex w-60 shrink-0 snap-start flex-col rounded-xl border bg-surface shadow-xs transition-shadow hover:shadow-md",
+        v.statut === "ERREUR" ? "border-warning/40" : ok ? "border-border" : "border-dashed border-border",
         !v.actif && "opacity-70"
       )}
-      title={v.statut === "ERREUR" ? v.message ?? undefined : undefined}
     >
-      <div className="min-w-0">
-        <div className="truncate text-xs font-medium" title={v.libelle}>
-          {v.libelle}
+      {/* En-tête */}
+      <div className="flex items-start justify-between gap-2 px-3.5 pt-3">
+        <div className="min-w-0">
+          <div className="truncate text-sm font-medium" title={v.libelle}>
+            {v.libelle}
+          </div>
+          <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+            {v.id_compteur}
+            {!v.actif && <span className="rounded bg-muted px-1 font-sans">Inactif</span>}
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-          {v.id_compteur}
-          {!v.actif && <span className="rounded bg-muted px-1 font-sans">Inactif</span>}
-        </div>
+        <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+          {LIBELLES_UNITES[v.unite] ?? v.unite}
+        </span>
       </div>
-      {ok ? (
-        <span className={cn("font-mono text-xl font-semibold tabular-nums leading-none", v.valeur! < 0 && "text-danger")}>
-          {formaterValeur(v.valeur!, v.unite)}
-        </span>
-      ) : v.statut === "ERREUR" ? (
-        <span className="flex items-start gap-1 text-[11px] leading-tight text-warning">
-          <AlertTriangle className="mt-px size-3 shrink-0" aria-hidden="true" />
-          <span className="line-clamp-2">{v.message ?? "Non calculable"}</span>
-        </span>
-      ) : (
-        <span className="text-xs text-muted-foreground">Non calculé</span>
+
+      {/* Résultat */}
+      <div className="px-3.5 pb-1 pt-2.5">
+        {ok ? (
+          <div className="flex items-baseline gap-2">
+            <span className={cn("font-mono text-2xl font-semibold leading-none tabular-nums", v.valeur! < 0 && "text-danger")}>
+              {formaterValeur(v.valeur!, v.unite)}
+            </span>
+            {ecart !== null && (
+              <span
+                className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground"
+                title={`Veille : ${formaterValeur(veille!, v.unite)}`}
+              >
+                {ecart > 0 ? <TrendingUp className="size-3" aria-hidden="true" /> : ecart < 0 ? <TrendingDown className="size-3" aria-hidden="true" /> : <Minus className="size-3" aria-hidden="true" />}
+                <span className="font-mono">{formaterEcart(ecart, v.unite)}</span>
+                <span>vs veille</span>
+              </span>
+            )}
+          </div>
+        ) : v.statut === "ERREUR" ? (
+          <div className="flex items-start gap-1.5 text-xs leading-snug text-warning">
+            <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            <span className="line-clamp-2" title={v.message ?? undefined}>
+              {v.message ?? "Non calculable"}
+            </span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Sigma className="size-3.5" aria-hidden="true" />
+            Non calculé — cliquez sur « Calculer »
+          </div>
+        )}
+        {v.perimee && <p className="mt-1 text-[10px] leading-tight text-warning">Formule modifiée depuis : à recalculer</p>}
+      </div>
+
+      {/* Tendance sur 7 jours (journaliers) */}
+      {tendance && (
+        <div className="px-3.5 pb-2 pt-1">
+          {chargementTendance && tendance.every((t) => t.valeur === null) ? (
+            <Skeleton className="h-9" />
+          ) : (
+            <Courbe points={tendance} unite={v.unite} hauteur={36} compacte libelle={v.libelle} />
+          )}
+          <div className="mt-0.5 flex justify-between text-[9px] uppercase tracking-wide text-muted-foreground">
+            <span>{JOURS_TENDANCE} jours</span>
+            <span>aujourd&apos;hui</span>
+          </div>
+        </div>
       )}
-      {v.perimee && <span className="text-[10px] leading-tight text-warning">Formule modifiée : à recalculer</span>}
+
+      {/* Formule */}
+      <div className="mt-auto flex items-center gap-1.5 border-t border-border/70 bg-muted/30 px-3.5 py-2" title={v.formule}>
+        <span className="shrink-0 font-serif text-xs italic text-muted-foreground" aria-hidden="true">
+          ƒ
+        </span>
+        <code className="truncate font-mono text-[10px] text-muted-foreground">
+          <span className="sr-only">Formule : </span>
+          {v.formule}
+        </code>
+      </div>
     </li>
   );
 }
 
 // ─── Historique des jours précédents ─────────────────────────────────────────
 
-interface ValeurHistorique {
-  jour: string;
-  id_compteur: string;
-  libelle: string;
-  unite: string;
-  valeur: number | null;
-  statut: "OK" | "ERREUR" | "A_RECALCULER";
-  message: string | null;
-  perimee: boolean;
+/** Agrégat de colonne : somme pour les durées et comptages, moyenne pour les pourcentages. */
+function resumeColonne(vals: number[], unite: string) {
+  if (vals.length === 0) return null;
+  const somme = vals.reduce((a, b) => a + b, 0);
+  return unite === "pourcentage"
+    ? { libelle: "Moyenne", valeur: somme / vals.length }
+    : { libelle: "Total", valeur: somme };
 }
 
-const DUREES_HISTORIQUE = [7, 14, 30];
-
 function HistoriqueCompteurs({
-  pin,
+  historique,
   date,
-  version,
+  jours,
+  onJours,
   compteursDuJour,
   onChoisirJour,
 }: {
-  pin: string;
+  historique: Historique;
   date: string;
-  version: number;
+  jours: number;
+  onJours: (n: number) => void;
   compteursDuJour: ValeurCompteur[];
   onChoisirJour: (jour: string) => void;
 }) {
-  const [jours, setJours] = useState(7);
-  const debut = decaler(date, -(jours - 1));
-  const cle = `${pin}|${debut}|${date}|${version}`;
-  const [reponse, setReponse] = useState<{ cle: string; valeurs: ValeurHistorique[]; erreur: string | null } | null>(null);
-  const chargement = reponse?.cle !== cle;
-
-  useEffect(() => {
-    let annule = false;
-    (async () => {
-      let suite: { valeurs: ValeurHistorique[]; erreur: string | null };
-      try {
-        const res = await fetch(`/api/employes/${encodeURIComponent(pin)}/compteurs?debut=${debut}&fin=${date}`, { cache: "no-store" });
-        const data = await lireReponse(res);
-        suite = res.ok ? { valeurs: data.valeurs || [], erreur: null } : { valeurs: [], erreur: data.error || "Historique indisponible." };
-      } catch {
-        suite = { valeurs: [], erreur: "Erreur réseau : historique indisponible." };
-      }
-      if (!annule) setReponse({ cle, ...suite });
-    })();
-    return () => {
-      annule = true;
-    };
-  }, [pin, debut, date, cle]);
+  const [vue, setVue] = useState<"tableau" | "courbes">("tableau");
+  const { valeurs, parCase, chargement, erreur } = historique;
 
   // Colonnes : compteurs journaliers actuels, puis ceux présents seulement dans l'historique
-  const valeurs = reponse?.valeurs ?? [];
-  const colonnes: { id: string; libelle: string }[] = [];
+  const colonnes: { id: string; libelle: string; unite: string }[] = [];
   for (const c of [...compteursDuJour, ...valeurs]) {
-    if (!colonnes.some((x) => x.id === c.id_compteur)) colonnes.push({ id: c.id_compteur, libelle: c.libelle });
+    if (!colonnes.some((x) => x.id === c.id_compteur)) colonnes.push({ id: c.id_compteur, libelle: c.libelle, unite: c.unite });
   }
-  const parCase = new Map(valeurs.map((v) => [`${v.jour}|${v.id_compteur}`, v]));
   const lignes = Array.from({ length: jours }, (_, i) => decaler(date, -i));
 
   return (
     <Card>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
-        <h3 className="flex items-center gap-2 text-sm font-semibold">
-          <CalendarClock className="size-4 text-primary" aria-hidden="true" />
-          Historique des compteurs journaliers
-          {chargement && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />}
-        </h3>
-        <div className="flex rounded-md border border-border p-0.5" role="group" aria-label="Période de l'historique">
-          {DUREES_HISTORIQUE.map((n) => (
-            <button
-              key={n}
-              type="button"
-              onClick={() => setJours(n)}
-              aria-pressed={jours === n}
-              className={cn(
-                "rounded px-2.5 py-1 text-xs font-medium transition-colors",
-                jours === n ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              )}
-            >
-              {n} j
-            </button>
-          ))}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
+        <div>
+          <h3 className="flex items-center gap-2 text-sm font-semibold">
+            <History className="size-4 text-primary" aria-hidden="true" />
+            Historique des compteurs journaliers
+            {chargement && <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />}
+          </h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Du {formaterJour(decaler(date, -(jours - 1)), { day: "numeric", month: "short" })} au{" "}
+            {formaterJour(date, { day: "numeric", month: "short" })}
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Segmente
+            libelle="Affichage"
+            valeur={vue}
+            options={[
+              { valeur: "tableau", libelle: "Tableau", icone: <Table2 className="size-3.5" aria-hidden="true" /> },
+              { valeur: "courbes", libelle: "Courbes", icone: <LineChart className="size-3.5" aria-hidden="true" /> },
+            ]}
+            onChange={(v) => setVue(v as "tableau" | "courbes")}
+          />
+          <Segmente
+            libelle="Période de l'historique"
+            valeur={String(jours)}
+            options={DUREES_HISTORIQUE.map((n) => ({ valeur: String(n), libelle: `${n} j` }))}
+            onChange={(v) => onJours(Number(v))}
+          />
         </div>
       </div>
 
-      {reponse?.erreur && reponse.cle === cle ? (
+      {erreur ? (
         <p role="alert" className="px-4 py-6 text-sm text-danger">
-          {reponse.erreur}
+          {erreur}
         </p>
       ) : colonnes.length === 0 ? (
         <p className="px-4 py-8 text-center text-sm text-muted-foreground">Aucun compteur journalier.</p>
+      ) : vue === "courbes" ? (
+        <div className={cn("grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3", chargement && "opacity-60")}>
+          {colonnes.map((c) => {
+            const points = serie(historique, c.id, date, jours);
+            const connues = points.map((p) => p.valeur).filter((x): x is number => x !== null);
+            const resume = resumeColonne(connues, c.unite);
+            return (
+              <section key={c.id} className="rounded-lg border border-border p-3" aria-label={`Courbe ${c.libelle}`}>
+                <div className="mb-2 flex items-baseline justify-between gap-2">
+                  <span className="truncate text-sm font-medium" title={c.libelle}>
+                    {c.libelle}
+                  </span>
+                  {resume && (
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {resume.libelle} <strong className="font-mono text-foreground">{formaterValeur(resume.valeur, c.unite)}</strong>
+                    </span>
+                  )}
+                </div>
+                <Courbe points={points} unite={c.unite} hauteur={90} libelle={c.libelle} />
+                <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
+                  <span>{formaterJour(points[0].jour, { day: "numeric", month: "short" })}</span>
+                  <span>{connues.length}/{jours} jours calculés</span>
+                  <span>{formaterJour(date, { day: "numeric", month: "short" })}</span>
+                </div>
+              </section>
+            );
+          })}
+        </div>
       ) : (
-        <div className={cn("overflow-x-auto transition-opacity", chargement && "opacity-60")}>
-          <table className="w-full min-w-max border-collapse text-left text-sm">
-            <thead className="bg-muted text-xs text-muted-foreground">
+        <div className={cn("max-h-[480px] overflow-auto transition-opacity", chargement && "opacity-60")}>
+          <table className="w-full min-w-max border-separate border-spacing-0 text-left text-sm">
+            <thead className="sticky top-0 z-20 text-xs text-muted-foreground">
               <tr>
-                <th scope="col" className="sticky left-0 z-10 bg-muted px-4 py-2.5 font-medium">
+                <th scope="col" className="sticky left-0 z-30 border-b border-border bg-muted px-4 py-2.5 font-medium">
                   Jour
                 </th>
                 {colonnes.map((c) => (
-                  <th key={c.id} scope="col" className="max-w-40 px-4 py-2.5 text-right font-medium" title={`${c.libelle} (${c.id})`}>
-                    <span className="block truncate">{c.libelle}</span>
+                  <th key={c.id} scope="col" className="max-w-44 border-b border-border bg-muted px-4 py-2 text-right font-medium" title={`${c.libelle} (${c.id})`}>
+                    <span className="block truncate text-foreground">{c.libelle}</span>
+                    <span className="block text-[10px] font-normal">{LIBELLES_UNITES[c.unite] ?? c.unite}</span>
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody>
               {lignes.map((jour) => {
                 const courant = jour === date;
+                const weekend = [0, 6].includes(new Date(`${jour}T12:00:00`).getDay());
+                const fond = courant ? "bg-[color-mix(in_srgb,var(--primary)_7%,var(--surface))]" : weekend ? "bg-[color-mix(in_srgb,var(--muted)_45%,var(--surface))]" : "bg-surface";
                 return (
-                  <tr key={jour} className={cn(courant ? "bg-primary/5" : "hover:bg-muted/40")}>
-                    <th scope="row" className={cn("sticky left-0 z-10 px-4 py-2 font-normal", courant ? "bg-[color-mix(in_srgb,var(--primary)_5%,var(--surface))]" : "bg-surface")}>
+                  <tr key={jour} className="group">
+                    <th scope="row" className={cn("sticky left-0 z-10 border-b border-border/60 px-4 py-2 font-normal", fond, "group-hover:bg-muted")}>
                       <button
                         type="button"
                         onClick={() => onChoisirJour(jour)}
                         disabled={courant}
-                        className={cn("whitespace-nowrap text-left first-letter:uppercase", courant ? "font-semibold" : "hover:text-primary hover:underline")}
+                        className={cn("flex items-center gap-2 whitespace-nowrap text-left", courant ? "font-semibold" : "hover:text-primary hover:underline")}
                         title={courant ? "Jour affiché" : "Afficher ce jour"}
                       >
-                        {formaterJour(jour, { weekday: "short", day: "numeric", month: "short" })}
+                        <span className="first-letter:uppercase">{formaterJour(jour, { weekday: "short", day: "numeric", month: "short" })}</span>
+                        {courant && <span className="rounded bg-primary px-1.5 py-px text-[9px] font-semibold uppercase text-primary-foreground">Affiché</span>}
                       </button>
                     </th>
                     {colonnes.map((c) => (
-                      <CaseHistorique key={c.id} v={parCase.get(`${jour}|${c.id}`)} />
+                      <CaseHistorique key={c.id} v={parCase.get(`${jour}|${c.id}`)} fond={fond} />
                     ))}
                   </tr>
                 );
               })}
             </tbody>
+            <tfoot className="sticky bottom-0 z-20 text-xs">
+              <tr>
+                <th scope="row" className="sticky left-0 z-30 border-t border-border bg-muted px-4 py-2 font-medium text-muted-foreground">
+                  Sur {jours} jours
+                </th>
+                {colonnes.map((c) => {
+                  const connues = lignes
+                    .map((j) => parCase.get(`${j}|${c.id}`))
+                    .filter((v): v is ValeurHistorique => Boolean(v && v.statut === "OK" && v.valeur !== null))
+                    .map((v) => v.valeur!);
+                  const resume = resumeColonne(connues, c.unite);
+                  return (
+                    <td key={c.id} className="border-t border-border bg-muted px-4 py-2 text-right">
+                      {resume ? (
+                        <>
+                          <span className="block font-mono font-semibold tabular-nums text-foreground">{formaterValeur(resume.valeur, c.unite)}</span>
+                          <span className="block text-[10px] text-muted-foreground">
+                            {resume.libelle.toLowerCase()} · {connues.length} j
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            </tfoot>
           </table>
         </div>
       )}
-      <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
-        « · » non calculé · « ! » non calculable (survolez pour le détail) · cliquez sur un jour pour l&apos;afficher.
-      </p>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
+        <span>
+          <span className="font-mono">·</span> non calculé
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <AlertTriangle className="size-3 text-warning" aria-hidden="true" /> non calculable (survol pour le détail)
+        </span>
+        <span>
+          <em>italique</em> : ancienne formule
+        </span>
+        <span>Cliquez sur un jour pour l&apos;afficher</span>
+      </div>
     </Card>
   );
 }
 
-function CaseHistorique({ v }: { v?: ValeurHistorique }) {
+function CaseHistorique({ v, fond }: { v?: ValeurHistorique; fond: string }) {
+  const base = cn("border-b border-border/60 px-4 py-2 text-right group-hover:bg-muted", fond);
   if (!v) {
     return (
-      <td className="px-4 py-2 text-right text-muted-foreground" title="Non calculé">
+      <td className={cn(base, "text-muted-foreground")} title="Non calculé">
         ·
       </td>
     );
   }
   if (v.statut !== "OK" || v.valeur === null) {
     return (
-      <td className="px-4 py-2 text-right text-warning" title={v.message ?? "Non calculable"}>
-        !
+      <td className={base} title={v.message ?? "Non calculable"}>
+        <AlertTriangle className="ml-auto size-3.5 text-warning" aria-label="Non calculable" />
       </td>
     );
   }
   return (
     <td
-      className={cn("whitespace-nowrap px-4 py-2 text-right font-mono tabular-nums", v.valeur < 0 && "text-danger", v.perimee && "italic text-muted-foreground")}
+      className={cn(base, "whitespace-nowrap font-mono tabular-nums", v.valeur < 0 && "text-danger", v.perimee && "italic text-muted-foreground")}
       title={v.perimee ? "Calculé avec une ancienne version de la formule" : undefined}
     >
       {formaterValeur(v.valeur, v.unite)}
     </td>
+  );
+}
+
+function Segmente({
+  libelle,
+  valeur,
+  options,
+  onChange,
+}: {
+  libelle: string;
+  valeur: string;
+  options: { valeur: string; libelle: string; icone?: React.ReactNode }[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="flex rounded-md border border-border p-0.5" role="group" aria-label={libelle}>
+      {options.map((o) => (
+        <button
+          key={o.valeur}
+          type="button"
+          onClick={() => onChange(o.valeur)}
+          aria-pressed={valeur === o.valeur}
+          className={cn(
+            "inline-flex items-center gap-1 rounded px-2.5 py-1 text-xs font-medium transition-colors",
+            valeur === o.valeur ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+          )}
+        >
+          {o.icone}
+          {o.libelle}
+        </button>
+      ))}
+    </div>
   );
 }
