@@ -7,8 +7,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  BarChart3,
   History,
-  LineChart,
   Loader2,
   Minus,
   Moon,
@@ -664,14 +664,25 @@ const LIBELLES_UNITES: Record<string, string> = {
   pourcentage: "%",
 };
 
-// ─── Courbe (une seule série, une seule couleur) ─────────────────────────────
+// ─── Barres par jour (lisibles par tous) ─────────────────────────────────────
+
+const INITIALES_JOURS = ["D", "L", "M", "M", "J", "V", "S"];
+
+/** Valeur courte pour l'étiquette au-dessus d'une barre. */
+function valeurCourte(v: number, unite: string) {
+  if (unite === "minutes" && Math.abs(v) >= 60) {
+    const h = Math.abs(v) / 60;
+    return `${v < 0 ? "−" : ""}${h.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} h`;
+  }
+  return formaterValeur(v, unite);
+}
 
 /**
- * Courbe d'un compteur sur plusieurs jours. Une valeur manquante coupe la ligne
- * (jamais tracée à 0). La ligne zéro est affichée quand la série change de signe.
- * Survol / focus : infobulle avec le jour et la valeur.
+ * Une barre par jour, du plus ancien (gauche) au jour affiché (droite, mis en avant).
+ * Sous chaque barre : le jour. Au-dessus : la valeur (si la place le permet).
+ * Jour sans valeur : « — », jamais une barre à 0. Valeur négative : barre vers le bas.
  */
-function Courbe({
+function Barres({
   points,
   unite,
   hauteur,
@@ -684,99 +695,92 @@ function Courbe({
   compacte?: boolean;
   libelle: string;
 }) {
-  const [survol, setSurvol] = useState<number | null>(null);
-  const largeur = 300;
-  const marge = compacte ? 4 : 8;
   const connues = points.map((p) => p.valeur).filter((v): v is number => v !== null);
-
-  if (connues.length === 0) {
-    return (
-      <div className="flex items-center justify-center text-[11px] text-muted-foreground" style={{ height: hauteur }}>
-        Pas encore d&apos;historique
-      </div>
-    );
-  }
-
-  const min = Math.min(0, ...connues);
   const max = Math.max(0, ...connues);
+  const min = Math.min(0, ...connues);
   const etendue = max - min || 1;
-  const x = (i: number) => marge + (i * (largeur - 2 * marge)) / Math.max(points.length - 1, 1);
-  const y = (v: number) => marge + (1 - (v - min) / etendue) * (hauteur - 2 * marge);
-
-  // Segments continus entre valeurs connues
-  const segments: string[] = [];
-  let courant: string[] = [];
-  points.forEach((p, i) => {
-    if (p.valeur === null) {
-      if (courant.length) segments.push(courant.join(" "));
-      courant = [];
-    } else {
-      courant.push(`${courant.length ? "L" : "M"}${x(i).toFixed(1)},${y(p.valeur).toFixed(1)}`);
-    }
-  });
-  if (courant.length) segments.push(courant.join(" "));
-
-  const p = survol !== null ? points[survol] : null;
-  const pas = (largeur - 2 * marge) / Math.max(points.length - 1, 1);
+  // Position de la ligne zéro (en % depuis le haut de la zone des barres)
+  const zero = (max / etendue) * 100;
+  const etiquettes = !compacte && points.length <= 14;
+  const dernier = points.length - 1;
 
   return (
-    <div className="relative" style={{ height: hauteur }}>
-      <svg
-        viewBox={`0 0 ${largeur} ${hauteur}`}
-        preserveAspectRatio="none"
-        className="block h-full w-full overflow-visible"
-        role="img"
-        aria-label={`${libelle} : évolution sur ${points.length} jours`}
-        onMouseLeave={() => setSurvol(null)}
-      >
-        {min < 0 && max > 0 && (
-          <line x1={marge} x2={largeur - marge} y1={y(0)} y2={y(0)} stroke="var(--border)" strokeWidth={1} strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
-        )}
-        {survol !== null && (
-          <line x1={x(survol)} x2={x(survol)} y1={0} y2={hauteur} stroke="var(--muted-foreground)" strokeOpacity={0.35} strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
-        {segments.map((d, i) => (
-          <path key={i} d={d} fill="none" stroke="var(--primary)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-        ))}
-        {/* Zones de survol plus larges que les points */}
-        {points.map((pt, i) => (
-          <rect
-            key={pt.jour}
-            x={x(i) - pas / 2}
-            y={0}
-            width={pas}
-            height={hauteur}
-            fill="transparent"
-            onMouseEnter={() => setSurvol(i)}
-          />
-        ))}
-      </svg>
-      {/* Points en HTML pour rester ronds malgré l'étirement du SVG */}
-      {points.map((pt, i) =>
-        pt.valeur === null ? null : (
-          <span
-            key={pt.jour}
-            className={cn(
-              "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-surface bg-primary",
-              survol === i ? "size-2.5" : compacte ? "size-1.5 border-0" : "size-2"
-            )}
-            style={{ left: `${(x(i) / largeur) * 100}%`, top: `${(y(pt.valeur) / hauteur) * 100}%` }}
-          />
-        )
-      )}
-      {p && (
-        <div
-          role="tooltip"
-          className="pointer-events-none absolute z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-surface px-2 py-1 text-[11px] shadow-md"
-          style={{ left: `${Math.min(Math.max((x(survol!) / largeur) * 100, 15), 85)}%`, bottom: "100%" }}
-        >
-          <span className="text-muted-foreground first-letter:uppercase">{formaterJour(p.jour, { weekday: "short", day: "numeric", month: "short" })}</span>{" "}
-          <strong className="font-mono">{p.valeur === null ? "—" : formaterValeur(p.valeur, unite)}</strong>
-        </div>
-      )}
-    </div>
+    <figure className="m-0" aria-label={`${libelle} : une barre par jour sur ${points.length} jours`}>
+      <div className="relative flex items-stretch gap-[3px]" style={{ height: hauteur }}>
+        {/* Ligne zéro */}
+        <div className="pointer-events-none absolute inset-x-0 border-t border-border" style={{ top: `${zero}%` }} />
+        {points.map((p, i) => {
+          const courant = i === dernier;
+          const texte = p.valeur === null ? "Non calculé" : formaterValeur(p.valeur, unite);
+          const titre = `${formaterJour(p.jour, { weekday: "long", day: "numeric", month: "long" })} : ${texte}`;
+          const h = p.valeur === null ? 0 : (Math.abs(p.valeur) / etendue) * 100;
+          const negatif = (p.valeur ?? 0) < 0;
+          return (
+            <div key={p.jour} className="group relative min-w-0 flex-1" title={titre}>
+              {p.valeur === null ? (
+                <span
+                  className="absolute inset-x-0 -translate-y-1/2 text-center text-[10px] leading-none text-muted-foreground"
+                  style={{ top: `${zero}%` }}
+                >
+                  —
+                </span>
+              ) : (
+                <>
+                  <div
+                    className={cn(
+                      "absolute inset-x-[12%] transition-opacity group-hover:opacity-80",
+                      negatif ? "rounded-b-[3px] bg-danger/70" : "rounded-t-[3px] bg-primary",
+                      !courant && !negatif && "bg-primary/45",
+                      p.valeur === 0 && "h-px! bg-muted-foreground/50"
+                    )}
+                    style={negatif ? { top: `${zero}%`, height: `${h}%` } : { bottom: `${100 - zero}%`, height: `${h}%` }}
+                  />
+                  {etiquettes && (
+                    <span
+                      className={cn(
+                        "absolute inset-x-0 text-center font-mono text-[10px] leading-none tabular-nums",
+                        courant ? "font-semibold text-foreground" : "text-muted-foreground"
+                      )}
+                      style={negatif ? { top: `calc(${zero + h}% + 3px)` } : { bottom: `calc(${100 - zero + h}% + 3px)` }}
+                    >
+                      {valeurCourte(p.valeur, unite)}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {/* Jours sous les barres */}
+      <div className="mt-1 flex gap-[3px]">
+        {points.map((p, i) => {
+          const d = new Date(`${p.jour}T12:00:00`);
+          const courant = i === dernier;
+          const visible = compacte || points.length <= 14 || i % 3 === dernier % 3;
+          return (
+            <span
+              key={p.jour}
+              className={cn(
+                "min-w-0 flex-1 text-center leading-tight",
+                compacte ? "text-[9px]" : "text-[10px]",
+                courant ? "font-semibold text-foreground" : "text-muted-foreground"
+              )}
+            >
+              {visible && (
+                <>
+                  <span className="block">{INITIALES_JOURS[d.getDay()]}</span>
+                  {!compacte && <span className="block">{d.getDate()}</span>}
+                </>
+              )}
+            </span>
+          );
+        })}
+      </div>
+    </figure>
   );
 }
+
 
 // ─── Compteurs de la journée ─────────────────────────────────────────────────
 
@@ -951,12 +955,11 @@ function CarteValeur({
           {chargementTendance && tendance.every((t) => t.valeur === null) ? (
             <Skeleton className="h-9" />
           ) : (
-            <Courbe points={tendance} unite={v.unite} hauteur={36} compacte libelle={v.libelle} />
+            <Barres points={tendance} unite={v.unite} hauteur={34} compacte libelle={v.libelle} />
           )}
-          <div className="mt-0.5 flex justify-between text-[9px] uppercase tracking-wide text-muted-foreground">
-            <span>{JOURS_TENDANCE} jours</span>
-            <span>aujourd&apos;hui</span>
-          </div>
+          <p className="mt-1 text-[10px] text-muted-foreground">
+            {JOURS_TENDANCE} derniers jours · barre foncée = jour affiché
+          </p>
         </div>
       )}
 
@@ -1030,7 +1033,7 @@ function HistoriqueCompteurs({
             valeur={vue}
             options={[
               { valeur: "tableau", libelle: "Tableau", icone: <Table2 className="size-3.5" aria-hidden="true" /> },
-              { valeur: "courbes", libelle: "Courbes", icone: <LineChart className="size-3.5" aria-hidden="true" /> },
+              { valeur: "courbes", libelle: "Graphiques", icone: <BarChart3 className="size-3.5" aria-hidden="true" /> },
             ]}
             onChange={(v) => setVue(v as "tableau" | "courbes")}
           />
@@ -1056,7 +1059,7 @@ function HistoriqueCompteurs({
             const connues = points.map((p) => p.valeur).filter((x): x is number => x !== null);
             const resume = resumeColonne(connues, c.unite);
             return (
-              <section key={c.id} className="rounded-lg border border-border p-3" aria-label={`Courbe ${c.libelle}`}>
+              <section key={c.id} className="rounded-lg border border-border p-3" aria-label={`Graphique ${c.libelle}`}>
                 <div className="mb-2 flex items-baseline justify-between gap-2">
                   <span className="truncate text-sm font-medium" title={c.libelle}>
                     {c.libelle}
@@ -1067,12 +1070,10 @@ function HistoriqueCompteurs({
                     </span>
                   )}
                 </div>
-                <Courbe points={points} unite={c.unite} hauteur={90} libelle={c.libelle} />
-                <div className="mt-1 flex justify-between text-[10px] text-muted-foreground">
-                  <span>{formaterJour(points[0].jour, { day: "numeric", month: "short" })}</span>
-                  <span>{connues.length}/{jours} jours calculés</span>
-                  <span>{formaterJour(date, { day: "numeric", month: "short" })}</span>
-                </div>
+                <Barres points={points} unite={c.unite} hauteur={110} libelle={c.libelle} />
+                <p className="mt-2 text-[10px] text-muted-foreground">
+                  {connues.length} jour(s) calculé(s) sur {jours} · « — » = pas de valeur
+                </p>
               </section>
             );
           })}
