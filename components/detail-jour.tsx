@@ -26,6 +26,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, Skeleton, fieldClass } from "@/components/ui/card";
 import { DatePicker } from "@/components/ui/date-picker";
+import { FormuleColoree } from "@/components/formule-coloree";
 import { cn } from "@/lib/utils";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -968,10 +969,8 @@ function CarteValeur({
         <span className="shrink-0 font-serif text-xs italic text-muted-foreground" aria-hidden="true">
           ƒ
         </span>
-        <code className="truncate font-mono text-[10px] text-muted-foreground">
-          <span className="sr-only">Formule : </span>
-          {v.formule}
-        </code>
+        <span className="sr-only">Formule : </span>
+        <FormuleColoree formule={v.formule} className="truncate text-[10px]" />
       </div>
     </li>
   );

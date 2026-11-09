@@ -12,7 +12,6 @@ import {
   History,
   Loader2,
   Plus,
-  Power,
   RefreshCw,
   Search,
   Sigma,
@@ -25,6 +24,7 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { FONCTIONS_FORMULE } from "@/lib/compteurs/formule";
 import { VARIABLES_COMPTEURS, type Periodicite } from "@/lib/compteurs/variables";
 import { UNITES, validerFormule } from "@/lib/compteurs/validation";
+import { FormuleColoree } from "@/components/formule-coloree";
 import { cn } from "@/lib/utils";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -320,30 +320,56 @@ export function CompteursGestion({ role }: { role: string }) {
 
       {/* Liste */}
       <Card>
+        {compteurs.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-border px-4 py-3 text-xs text-muted-foreground">
+            <span>
+              <strong className="text-sm text-foreground">{compteurs.length}</strong> compteur(s)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="size-2 rounded-full bg-emerald-500" aria-hidden="true" />
+              <strong className="text-foreground">{compteurs.filter((c) => c.actif).length}</strong> actif(s)
+            </span>
+            {compteurs.some((c) => !c.actif) && (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-muted-foreground/50" aria-hidden="true" />
+                <strong className="text-foreground">{compteurs.filter((c) => !c.actif).length}</strong> inactif(s)
+              </span>
+            )}
+            <span className="hidden h-4 border-l border-border sm:block" aria-hidden="true" />
+            {PERIODES.map((p) => (
+              <span key={p.cle}>
+                {p.libelle} : <strong className="text-foreground">{compteurs.filter((c) => c[p.colonne]).length}</strong>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] border-collapse text-left text-sm">
-            <thead className="bg-muted text-xs text-muted-foreground border-b border-border">
+          <table className="w-full min-w-[860px] border-collapse text-left text-sm">
+            <thead className="border-b border-border bg-muted/60 text-xs text-muted-foreground">
               <tr>
-                <th scope="col" className="px-4 py-3 font-medium">Identifiant</th>
-                <th scope="col" className="px-4 py-3 font-medium">Libellé</th>
-                <th scope="col" className="px-4 py-3 font-medium">Formule</th>
-                <th scope="col" className="px-4 py-3 font-medium">Périodicités</th>
-                <th scope="col" className="px-4 py-3 font-medium">Unité</th>
-                <th scope="col" className="px-4 py-3 font-medium">Statut</th>
-                <th scope="col" className="px-4 py-3 font-medium text-right">Actions</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Compteur</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Formule</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">
+                  <span className="sr-only">Périodicités : </span>Jour · Sem. · Mois
+                </th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Unité</th>
+                <th scope="col" className="px-4 py-2.5 font-medium">Statut</th>
+                <th scope="col" className="px-4 py-2.5 text-right font-medium">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {chargement && compteurs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
+                  <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
                     <Loader2 className="mx-auto mb-2 size-5 animate-spin text-primary" aria-hidden="true" />
                     Chargement des compteurs…
                   </td>
                 </tr>
               ) : compteurs.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-muted-foreground">
+                  <td colSpan={6} className="px-4 py-10 text-center text-muted-foreground">
                     <Calculator className="mx-auto mb-2 size-6 opacity-60" aria-hidden="true" />
                     {erreur
                       ? "Liste indisponible."
@@ -356,46 +382,106 @@ export function CompteursGestion({ role }: { role: string }) {
                 </tr>
               ) : (
                 compteurs.map((c) => (
-                  <tr key={c.id_compteur} className={cn("transition-colors hover:bg-muted/40", !c.actif && "opacity-60")}>
-                    <td className="px-4 py-3">
-                      <span className="font-mono text-xs font-medium">{c.id_compteur}</span>
-                    </td>
-                    <td className="min-w-[180px] px-4 py-3">
-                      <div className="font-medium">{c.libelle}</div>
+                  <tr key={c.id_compteur} className="group align-top transition-colors hover:bg-muted/40">
+                    {/* Compteur : libellé, identifiant, description */}
+                    <td className={cn("min-w-[220px] max-w-[300px] px-4 py-3.5", !c.actif && "opacity-60")}>
+                      <button
+                        type="button"
+                        onClick={() => ouvrir("lecture", c)}
+                        className="text-left font-medium hover:text-primary hover:underline"
+                      >
+                        {c.libelle}
+                      </button>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="rounded border border-border px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+                          {c.id_compteur}
+                        </span>
+                      </div>
                       {c.description && (
-                        <div className="mt-0.5 line-clamp-1 max-w-xs text-xs text-muted-foreground">{c.description}</div>
+                        <p className="mt-1 line-clamp-2 text-xs text-muted-foreground" title={c.description}>
+                          {c.description}
+                        </p>
                       )}
                     </td>
-                    <td className="px-4 py-3">
-                      <code className="block max-w-[240px] truncate rounded bg-muted px-2 py-1 font-mono text-xs" title={c.formule}>
-                        {c.formule}
-                      </code>
+                    {/* Formule lisible : coloration, 2 lignes, version */}
+                    <td className={cn("min-w-[260px] px-4 py-3.5", !c.actif && "opacity-60")}>
+                      <div className="rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5" title={c.formule}>
+                        <FormuleColoree formule={c.formule} className="line-clamp-2 break-words text-xs leading-relaxed" />
+                      </div>
+                      <div className="mt-1 text-[10px] text-muted-foreground">
+                        Formule v{c.version_formule}
+                        {c.version_formule > 1 && " · modifiée"}
+                      </div>
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">
-                        {PERIODES.filter((p) => c[p.colonne]).map((p) => (
-                          <span key={p.cle} className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
-                            {p.court}
+                    {/* Périodicités : 3 cases alignées */}
+                    <td className={cn("px-4 py-3.5", !c.actif && "opacity-60")}>
+                      <div className="flex gap-1">
+                        {PERIODES.map((p) => (
+                          <span
+                            key={p.cle}
+                            title={`${p.libelle} : ${c[p.colonne] ? "oui" : "non"}`}
+                            className={cn(
+                              "inline-flex h-6 w-9 items-center justify-center rounded text-[11px] font-semibold",
+                              c[p.colonne]
+                                ? "bg-primary/12 text-primary ring-1 ring-primary/25"
+                                : "border border-dashed border-border text-muted-foreground/50"
+                            )}
+                          >
+                            {p.court.charAt(0)}
+                            <span className="sr-only">
+                              {p.libelle} {c[p.colonne] ? "activé" : "non"}
+                            </span>
                           </span>
                         ))}
                       </div>
                     </td>
-                    <td className="px-4 py-3 text-muted-foreground">{LIBELLES_UNITES[c.unite] ?? c.unite}</td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium",
-                          c.actif
-                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                            : "bg-muted text-muted-foreground"
-                        )}
-                      >
-                        <span className={cn("size-1.5 rounded-full", c.actif ? "bg-emerald-500" : "bg-muted-foreground")} />
-                        {c.actif ? "Actif" : "Inactif"}
+                    <td className={cn("px-4 py-3.5", !c.actif && "opacity-60")}>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                        {LIBELLES_UNITES[c.unite] ?? c.unite}
                       </span>
-                      <div className="mt-1 text-[11px] text-muted-foreground">v{c.version_formule}</div>
                     </td>
-                    <td className="px-4 py-3">
+                    {/* Statut : interrupteur (avec confirmation) pour le super_admin */}
+                    <td className="px-4 py-3.5">
+                      {peutGerer ? (
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={c.actif}
+                          onClick={() => setABasculer(c)}
+                          className="group/switch inline-flex items-center gap-2 text-xs font-medium"
+                          title={c.actif ? "Cliquer pour désactiver" : "Cliquer pour activer"}
+                          aria-label={`${c.libelle} : ${c.actif ? "actif" : "inactif"}`}
+                        >
+                          <span
+                            className={cn(
+                              "relative h-5 w-9 shrink-0 rounded-full transition-colors",
+                              c.actif ? "bg-emerald-500" : "bg-muted-foreground/30"
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "absolute top-0.5 size-4 rounded-full bg-white shadow-sm transition-transform",
+                                c.actif ? "translate-x-[18px]" : "translate-x-0.5"
+                              )}
+                            />
+                          </span>
+                          <span className={c.actif ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}>
+                            {c.actif ? "Actif" : "Inactif"}
+                          </span>
+                        </button>
+                      ) : (
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
+                            c.actif ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" : "bg-muted text-muted-foreground"
+                          )}
+                        >
+                          <span className={cn("size-1.5 rounded-full", c.actif ? "bg-emerald-500" : "bg-muted-foreground")} />
+                          {c.actif ? "Actif" : "Inactif"}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
                       <div className="flex justify-end gap-1">
                         <button
                           type="button"
@@ -407,29 +493,15 @@ export function CompteursGestion({ role }: { role: string }) {
                           <Eye className="size-4" />
                         </button>
                         {peutGerer && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => ouvrir("edition", c)}
-                              className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                              title="Modifier"
-                              aria-label={`Modifier ${c.libelle}`}
-                            >
-                              <Edit2 className="size-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setABasculer(c)}
-                              className={cn(
-                                "rounded-md p-1.5 hover:bg-muted",
-                                c.actif ? "text-danger" : "text-emerald-600 dark:text-emerald-400"
-                              )}
-                              title={c.actif ? "Désactiver" : "Activer"}
-                              aria-label={`${c.actif ? "Désactiver" : "Activer"} ${c.libelle}`}
-                            >
-                              <Power className="size-4" />
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => ouvrir("edition", c)}
+                            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                            title="Modifier"
+                            aria-label={`Modifier ${c.libelle}`}
+                          >
+                            <Edit2 className="size-4" />
+                          </button>
                         )}
                       </div>
                     </td>
