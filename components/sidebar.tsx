@@ -19,6 +19,7 @@ import {
   CalendarClock,
   AlertTriangle,
   FileSpreadsheet,
+  CalendarDays,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
@@ -90,6 +91,14 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: FileSpreadsheet,
         allowedRoles: ["super_admin", "admin"],
         description: "Rapport officiel et export Excel / PDF",
+      },
+      {
+        id: "presence-journaliere",
+        label: "Présence journalière & mensuelle",
+        href: "/presence-journaliere",
+        icon: CalendarDays,
+        allowedRoles: ["super_admin", "admin"],
+        description: "Pointages du jour et totaux du mois, export Excel / PDF",
       },
     ],
   },
