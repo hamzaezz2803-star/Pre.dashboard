@@ -4,8 +4,7 @@ import { resoudreNomsDescendants } from '@/lib/departements';
 import {
   calculerPresenceJournaliere,
   dernierJourDisponible,
-  EXPORT_LIGNES_MAX,
-  PERIODE_JOURS_MAX,
+  EXPORT_EMPLOYES_MAX,
   TAILLE_PAGE_DEFAUT,
   TAILLE_PAGE_MAX,
 } from '@/lib/presence-journaliere';
@@ -17,21 +16,20 @@ const DEPARTEMENT_MAX = 200;
 const RECHERCHE_MAX = 100;
 const PAGE_MAX = 100000;
 
-/** Date ISO réelle (refuse 2026-02-31) → millisecondes UTC, sinon null. */
+/** Vrai si la chaîne est une date réelle (refuse 2026-02-31). */
 function dateValide(texte) {
-  if (!ISO_DATE.test(texte)) return null;
+  if (!ISO_DATE.test(texte)) return false;
   const ms = Date.parse(`${texte}T00:00:00Z`);
-  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== texte) return null;
-  return ms;
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === texte;
 }
 
 /**
- * GET /api/presence-journaliere?debut=YYYY-MM-DD&fin=YYYY-MM-DD&departement=...&q=...
- *     &statut=all|present|absent&page=1&taille=50
- * GET ...&export=1   (toutes les lignes, plafonnées)
+ * GET /api/presence-journaliere?date=YYYY-MM-DD&departement=...&q=...&statut=all|present|absent
+ *     &page=1&taille=50
+ * GET ...&export=1   (tous les employés, plafonnés)
  *
- * État « Présence journalière & mensuelle » : une ligne par employé et par jour, avec les
- * totaux du mois. Réservé aux admin / super_admin, limité au périmètre de départements.
+ * Rapport de pointage du jour J : une ligne par employé. Réservé aux admin / super_admin,
+ * limité au périmètre de départements de l'utilisateur.
  */
 export async function GET(request) {
   const auth = await exigerRoleAvecPerimetre('admin', 'super_admin');
@@ -54,8 +52,7 @@ export async function GET(request) {
 
   try {
     const { searchParams } = new URL(request.url);
-    let debut = searchParams.get('debut')?.trim() || '';
-    let fin = searchParams.get('fin')?.trim() || '';
+    let jour = searchParams.get('date')?.trim() || '';
     const departement = searchParams.get('departement')?.trim() || '';
     const q = searchParams.get('q')?.trim() || '';
     const statut = searchParams.get('statut')?.trim() || 'all';
@@ -73,28 +70,12 @@ export async function GET(request) {
       return NextResponse.json({ error: 'Taille de page invalide.' }, { status: 400 });
     }
 
-    // Sans période : le dernier jour ayant des pointages visibles (sinon aujourd'hui)
-    if (!debut && !fin) {
-      const jour = (await dernierJourDisponible(auth.perimetre)) || new Date().toISOString().slice(0, 10);
-      debut = jour;
-      fin = jour;
+    // Sans date : le dernier jour ayant des pointages visibles (sinon aujourd'hui)
+    if (!jour) {
+      jour = (await dernierJourDisponible(auth.perimetre)) || new Date().toISOString().slice(0, 10);
     }
-    if (!fin) fin = debut;
-    if (!debut) debut = fin;
-
-    const msDebut = dateValide(debut);
-    const msFin = dateValide(fin);
-    if (msDebut === null || msFin === null) {
+    if (!dateValide(jour)) {
       return NextResponse.json({ error: 'Date invalide (YYYY-MM-DD attendu).' }, { status: 400 });
-    }
-    if (msFin < msDebut) {
-      return NextResponse.json({ error: 'La date de fin précède la date de début.' }, { status: 400 });
-    }
-    if ((msFin - msDebut) / 86_400_000 + 1 > PERIODE_JOURS_MAX) {
-      return NextResponse.json(
-        { error: `Période limitée à ${PERIODE_JOURS_MAX} jours.` },
-        { status: 400 },
-      );
     }
 
     let departements = null;
@@ -109,31 +90,28 @@ export async function GET(request) {
     }
 
     const resultat = await calculerPresenceJournaliere({
-      debut,
-      fin,
+      jour,
       perimetre: auth.perimetre,
       departements,
       q,
       statut,
       page: exportTout ? 1 : page,
-      taille: exportTout ? EXPORT_LIGNES_MAX : taille,
+      taille: exportTout ? EXPORT_EMPLOYES_MAX : taille,
     });
 
     return NextResponse.json(
       {
-        debut,
-        fin,
+        date: jour,
         page: exportTout ? 1 : page,
-        taille: exportTout ? EXPORT_LIGNES_MAX : taille,
-        tronque: exportTout && resultat.stats.lignes > EXPORT_LIGNES_MAX,
+        tronque: exportTout && resultat.stats.employes > EXPORT_EMPLOYES_MAX,
         ...resultat,
       },
       { headers: { 'Cache-Control': 'private, no-store' } },
     );
   } catch (err) {
-    console.error('[API Présence journalière] Erreur :', err?.message);
+    console.error('[API Rapport de pointage] Erreur :', err?.message);
     return NextResponse.json(
-      { error: "Erreur lors de la génération de l'état de présence." },
+      { error: 'Erreur lors de la génération du rapport de pointage.' },
       { status: 500 },
     );
   }

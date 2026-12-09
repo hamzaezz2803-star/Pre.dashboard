@@ -1,6 +1,6 @@
 import { downloadBlob, libelleDepartements, loadLogoPng } from "./export-utils";
 
-/** Une ligne de l'état : un employé pour un jour. */
+/** Une ligne du rapport : un employé pour le jour J. */
 export interface PresenceLigne {
   emp_id: string;
   prenom: string;
@@ -10,9 +10,9 @@ export interface PresenceLigne {
   nb: number;
   premier: string | null; // YYYY-MM-DD HH:MI
   dernier: string | null; // YYYY-MM-DD HH:MI
-  minutes: number; // durée des postes commençant ce jour
-  jours_mois: number;
-  minutes_mois: number;
+  minutes: number; // durée réellement pointée le jour J (colonne I)
+  jours_mois: number; // du 1er du mois au jour J
+  minutes_mois: number; // heures comptées selon les règles de postes, du 1er à J
 }
 
 /** En-têtes, dans l'ordre exact du modèle client. */
@@ -33,7 +33,7 @@ export const COLONNES_PRESENCE = [
 /** Valeur affichée quand une heure n'existe pas (comme dans le modèle client). */
 export const VIDE = "—";
 
-const TITRE = "Présence journalière & mensuelle";
+const TITRE = "Rapport de pointage";
 const MOIS_FR = [
   "janvier", "février", "mars", "avril", "mai", "juin",
   "juillet", "août", "septembre", "octobre", "novembre", "décembre",
@@ -70,11 +70,7 @@ function dateExcel(valeur: string): Date {
   return new Date(Date.UTC(a, m - 1, j, h, mi));
 }
 
-function libellePeriode(debut: string, fin: string): string {
-  return debut === fin ? dateLongue(debut) : `du ${dateLongue(debut)} au ${dateLongue(fin)}`;
-}
-
-function nomFichier(debut: string, fin: string, departement: string | undefined, ext: string): string {
+function nomFichier(jour: string, departement: string | undefined, ext: string): string {
   const suffixe = departement
     ? `_${departement
         .normalize("NFD")
@@ -83,8 +79,7 @@ function nomFichier(debut: string, fin: string, departement: string | undefined,
         .replace(/^_+|_+$/g, "")
         .slice(0, 60)}`
     : "";
-  const periode = debut === fin ? debut : `${debut}_${fin}`;
-  return `Pointage_journalier_mensuel_${periode}${suffixe}.${ext}`;
+  return `Rapport_pointage_${jour}${suffixe}.${ext}`;
 }
 
 const BLEU_ENTETE = "FF9BC2E6";
@@ -93,13 +88,12 @@ const BORDURES = { top: BORD, bottom: BORD, left: BORD, right: BORD };
 
 /**
  * Excel identique au modèle client « Pointage journalier & mensuel » : ligne 1 d'en-têtes
- * bleus, puis une ligne par employé et par jour. Les heures le plus tôt / le plus tard sont
+ * bleus, puis une ligne par employé pour le jour J. Les heures le plus tôt / le plus tard sont
  * de vraies dates Excel (jj/mm/aaaa hh:mm), triables et filtrables.
  */
 export async function exportPresenceExcel(
   lignes: PresenceLigne[],
-  debut: string,
-  fin: string,
+  jour: string,
   departement?: string,
 ): Promise<void> {
   const ExcelJS = (await import("exceljs")).default;
@@ -164,14 +158,13 @@ export async function exportPresenceExcel(
   const blob = new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
-  downloadBlob(blob, nomFichier(debut, fin, departement, "xlsx"));
+  downloadBlob(blob, nomFichier(jour, departement, "xlsx"));
 }
 
 /** PDF paysage A4 aux couleurs OCP, mêmes colonnes que l'Excel. */
 export async function exportPresencePdf(
   lignes: PresenceLigne[],
-  debut: string,
-  fin: string,
+  jour: string,
   perimetre?: string[] | null,
   departement?: string,
 ): Promise<void> {
@@ -199,12 +192,12 @@ export async function exportPresencePdf(
   doc.setFont("helvetica", "bold");
   doc.setFontSize(15);
   doc.setTextColor(...vert);
-  doc.text(`${TITRE} : ${libellePeriode(debut, fin)}`, textX, 32);
+  doc.text(`${TITRE} du ${dateLongue(jour)}`, textX, 32);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `${lignes.length} ligne(s)  ·  ${presences} présence(s)  ·  ${lignes.length - presences} sans pointage  ·  Départements : ${libelleDept}`,
+    `${lignes.length} employé(s)  ·  ${presences} avec pointage  ·  ${lignes.length - presences} sans pointage  ·  Départements : ${libelleDept}`,
     textX,
     45,
   );
@@ -268,5 +261,5 @@ export async function exportPresencePdf(
     },
   });
 
-  doc.save(nomFichier(debut, fin, departement, "pdf"));
+  doc.save(nomFichier(jour, departement, "pdf"));
 }

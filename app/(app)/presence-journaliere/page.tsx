@@ -5,8 +5,8 @@ import { lireSession } from "@/lib/auth";
 import { PresenceJournaliere } from "@/components/presence-journaliere";
 
 export const metadata: Metadata = {
-  title: "Présence journalière & mensuelle | OCP Pointage",
-  description: "Pointages quotidiens et totaux mensuels par collaborateur, export Excel et PDF.",
+  title: "Rapport de pointage | OCP Pointage",
+  description: "Rapport de pointage du jour et cumul du mois par collaborateur, export Excel et PDF.",
 };
 
 export const instant = false;

@@ -8,7 +8,6 @@ import {
   ChevronRight,
   FileSpreadsheet,
   FileText,
-  Fingerprint,
   RotateCcw,
   Search,
   UserCheck,
@@ -36,28 +35,17 @@ interface DepartementOption {
   label?: string;
 }
 
-interface Stats {
-  lignes: number;
-  employes: number;
-  presences: number;
-  absences: number;
-  pointages: number;
-}
-
 interface Reponse {
-  debut: string;
-  fin: string;
+  date: string;
   page: number;
-  taille: number;
   tronque?: boolean;
-  stats: Stats;
+  stats: { employes: number; presences: number; absences: number };
   lignes: PresenceLigne[];
 }
 
 type Statut = "all" | "present" | "absent";
 
 const TAILLE_PAGE = 50;
-const PERIODE_MAX = 31;
 
 function decalerJour(iso: string, delta: number): string {
   const [a, m, j] = iso.split("-").map(Number);
@@ -69,14 +57,9 @@ function aujourdhui(): string {
   return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 10);
 }
 
-function ecartJours(debut: string, fin: string): number {
-  return Math.round((Date.parse(`${fin}T00:00:00Z`) - Date.parse(`${debut}T00:00:00Z`)) / 86_400_000) + 1;
-}
-
-function construireParams(debut: string, fin: string, departement: string, q: string, statut: Statut) {
+function construireParams(jour: string, departement: string, q: string, statut: Statut) {
   const p = new URLSearchParams();
-  if (debut) p.set("debut", debut);
-  if (fin) p.set("fin", fin);
+  if (jour) p.set("date", jour);
   if (departement !== "all") p.set("departement", departement);
   if (q) p.set("q", q);
   if (statut !== "all") p.set("statut", statut);
@@ -86,9 +69,8 @@ function construireParams(debut: string, fin: string, departement: string, q: st
 export function PresenceJournaliere() {
   const perimetre = perimetreExport(usePerimetre());
 
-  // Période vide au premier chargement : le serveur choisit le dernier jour pointé
-  const [debut, setDebut] = useState("");
-  const [fin, setFin] = useState("");
+  // Date vide au premier chargement : le serveur choisit le dernier jour pointé
+  const [jour, setJour] = useState("");
   const [departement, setDepartement] = useState("all");
   const [departements, setDepartements] = useState<DepartementOption[]>([]);
   const [statut, setStatut] = useState<Statut>("all");
@@ -114,11 +96,11 @@ export function PresenceJournaliere() {
   }, [saisie]);
 
   const requete = useMemo(() => {
-    const p = construireParams(debut, fin, departement, recherche, statut);
+    const p = construireParams(jour, departement, recherche, statut);
     p.set("page", String(page));
     p.set("taille", String(TAILLE_PAGE));
     return p.toString();
-  }, [debut, fin, departement, recherche, statut, page]);
+  }, [jour, departement, recherche, statut, page]);
   const cle = `${requete}#${rechargement}`;
   const loading = cleChargee !== cle;
 
@@ -128,7 +110,7 @@ export function PresenceJournaliere() {
       .then(async (res) => {
         const data = await res.json().catch(() => null);
         if (!res.ok) {
-          setErreur(data?.error || "Impossible de charger l'état de présence.");
+          setErreur(data?.error || "Impossible de charger le rapport de pointage.");
           setDonnees(null);
         } else {
           setErreur(null);
@@ -157,32 +139,25 @@ export function PresenceJournaliere() {
       .catch(() => {});
   }, []);
 
-  // Période choisie par l'utilisateur, sinon celle retenue par le serveur
-  const debutAffiche = debut || donnees?.debut || "";
-  const finAffiche = fin || donnees?.fin || "";
+  // Jour choisi par l'utilisateur, sinon celui retenu par le serveur
+  const jourAffiche = jour || donnees?.date || "";
   const stats = donnees?.stats;
   const lignes = donnees?.lignes ?? [];
-  const totalPages = Math.max(1, Math.ceil((stats?.lignes || 0) / TAILLE_PAGE));
+  const totalPages = Math.max(1, Math.ceil((stats?.employes || 0) / TAILLE_PAGE));
   const departementExport = departement !== "all" ? departement : undefined;
-  const unSeulJour = debutAffiche !== "" && debutAffiche === finAffiche;
 
-  const appliquerPeriode = (d: string, f: string) => {
-    if (!d || !f) return;
-    // Bornes remises dans l'ordre et limitées à 31 jours (même contrôle côté serveur)
-    let a = d <= f ? d : f;
-    const b = d <= f ? f : d;
-    if (ecartJours(a, b) > PERIODE_MAX) a = decalerJour(b, -(PERIODE_MAX - 1));
-    setDebut(a);
-    setFin(b);
+  const choisirJour = (valeur: string) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(valeur)) return;
+    setJour(valeur);
     setPage(1);
   };
 
   const exporter = async (format: "excel" | "pdf") => {
-    if (!debutAffiche || export_) return;
+    if (!jourAffiche || export_) return;
     setExport(format);
     setAvertissement(null);
     try {
-      const p = construireParams(debutAffiche, finAffiche, departement, recherche, statut);
+      const p = construireParams(jourAffiche, departement, recherche, statut);
       p.set("export", "1");
       const res = await fetch(`/api/presence-journaliere?${p}`);
       const data = (await res.json().catch(() => null)) as (Reponse & { error?: string }) | null;
@@ -192,13 +167,13 @@ export function PresenceJournaliere() {
       }
       if (data.tronque) {
         setAvertissement(
-          `Export limité aux ${data.lignes.length} premières lignes sur ${data.stats.lignes}. Réduisez la période ou filtrez par département.`,
+          `Export limité aux ${data.lignes.length} premiers employés sur ${data.stats.employes}. Filtrez par département pour tout exporter.`,
         );
       }
       if (format === "excel") {
-        await exportPresenceExcel(data.lignes, data.debut, data.fin, departementExport);
+        await exportPresenceExcel(data.lignes, data.date, departementExport);
       } else {
-        await exportPresencePdf(data.lignes, data.debut, data.fin, perimetre, departementExport);
+        await exportPresencePdf(data.lignes, data.date, perimetre, departementExport);
       }
     } catch {
       setAvertissement("L'export a échoué.");
@@ -219,11 +194,9 @@ export function PresenceJournaliere() {
             <CalendarDays className="size-6" aria-hidden />
           </div>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">
-              Présence journalière &amp; mensuelle
-            </h1>
+            <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">Rapport de pointage</h1>
             <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
-              Une ligne par collaborateur et par jour, avec les totaux du mois. Données des terminaux CVAccess.
+              Une ligne par collaborateur : la journée choisie, et le cumul du 1er du mois jusqu&apos;à ce jour.
             </p>
           </div>
         </div>
@@ -234,7 +207,6 @@ export function PresenceJournaliere() {
             onClick={() => exporter("excel")}
             disabled={!!export_ || loading || lignes.length === 0}
             className="h-9 text-xs font-semibold border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-            title="Exporter au format du modèle « Pointage journalier & mensuel »"
           >
             <FileSpreadsheet className="size-4 text-emerald-600" aria-hidden />
             {export_ === "excel" ? "Génération..." : "Export Excel"}
@@ -253,65 +225,57 @@ export function PresenceJournaliere() {
 
       {/* Filtres */}
       <Card className="bg-surface p-4 shadow-xs">
-        <div className="flex flex-wrap items-end gap-4">
+        <div className="flex flex-wrap items-start gap-4">
           <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-semibold text-foreground">Période</span>
+            <label htmlFor="pj-jour" className="text-xs font-semibold text-foreground">
+              Date du rapport
+            </label>
             <div className="flex items-center gap-1">
               <Button
                 variant="outline"
                 className="h-9 w-9 px-0"
-                onClick={() => unSeulJour && appliquerPeriode(decalerJour(debutAffiche, -1), decalerJour(debutAffiche, -1))}
-                disabled={!unSeulJour || loading}
+                onClick={() => jourAffiche && choisirJour(decalerJour(jourAffiche, -1))}
+                disabled={!jourAffiche || loading}
                 aria-label="Jour précédent"
-                title="Jour précédent"
               >
                 <ChevronLeft className="size-4" />
               </Button>
               <input
+                id="pj-jour"
                 type="date"
-                aria-label="Date de début"
-                value={debutAffiche}
-                onChange={(e) => e.target.value && appliquerPeriode(e.target.value, finAffiche || e.target.value)}
-                className={cn(champ, "font-mono")}
-              />
-              <span className="px-1 text-xs text-muted-foreground">au</span>
-              <input
-                type="date"
-                aria-label="Date de fin"
-                value={finAffiche}
-                onChange={(e) => e.target.value && appliquerPeriode(debutAffiche || e.target.value, e.target.value)}
+                value={jourAffiche}
+                onChange={(e) => choisirJour(e.target.value)}
                 className={cn(champ, "font-mono")}
               />
               <Button
                 variant="outline"
                 className="h-9 w-9 px-0"
-                onClick={() => unSeulJour && appliquerPeriode(decalerJour(debutAffiche, 1), decalerJour(debutAffiche, 1))}
-                disabled={!unSeulJour || loading}
+                onClick={() => jourAffiche && choisirJour(decalerJour(jourAffiche, 1))}
+                disabled={!jourAffiche || loading}
                 aria-label="Jour suivant"
-                title="Jour suivant"
               >
                 <ChevronRight className="size-4" />
               </Button>
             </div>
-            <div className="flex flex-wrap gap-1.5 text-[11px]">
-              {[
-                { l: "Aujourd'hui", f: () => appliquerPeriode(aujourdhui(), aujourdhui()) },
-                { l: "Hier", f: () => appliquerPeriode(decalerJour(aujourdhui(), -1), decalerJour(aujourdhui(), -1)) },
-                { l: "7 derniers jours", f: () => appliquerPeriode(decalerJour(aujourdhui(), -6), aujourdhui()) },
-              ].map((b) => (
-                <button
-                  key={b.l}
-                  type="button"
-                  onClick={b.f}
-                  className="rounded bg-muted px-2 py-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
-                >
-                  {b.l}
-                </button>
-              ))}
+            <div className="flex gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => choisirJour(aujourdhui())}
+                className="rounded bg-muted px-2 py-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+              >
+                Aujourd&apos;hui
+              </button>
+              <button
+                type="button"
+                onClick={() => choisirJour(decalerJour(aujourdhui(), -1))}
+                className="rounded bg-muted px-2 py-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+              >
+                Hier
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5 self-start">
+          <div className="flex flex-col gap-1.5">
             <label htmlFor="pj-dept" className="text-xs font-semibold text-foreground">
               Département
             </label>
@@ -333,7 +297,7 @@ export function PresenceJournaliere() {
             </select>
           </div>
 
-          <div className="flex flex-col gap-1.5 self-start">
+          <div className="flex flex-col gap-1.5">
             <label htmlFor="pj-statut" className="text-xs font-semibold text-foreground">
               Afficher
             </label>
@@ -347,12 +311,12 @@ export function PresenceJournaliere() {
               className={champ}
             >
               <option value="all">Tous les employés</option>
-              <option value="present">Avec pointage</option>
-              <option value="absent">Sans pointage</option>
+              <option value="present">Avec pointage ce jour</option>
+              <option value="absent">Sans pointage ce jour</option>
             </select>
           </div>
 
-          <div className="flex min-w-56 flex-1 flex-col gap-1.5 self-start sm:max-w-72">
+          <div className="flex min-w-56 flex-1 flex-col gap-1.5 sm:max-w-72">
             <label htmlFor="pj-q" className="text-xs font-semibold text-foreground">
               Recherche
             </label>
@@ -370,19 +334,18 @@ export function PresenceJournaliere() {
             </div>
           </div>
 
-          <Button variant="outline" onClick={charger} disabled={loading} className="h-9 self-start text-xs sm:mt-[22px]">
+          <Button variant="outline" onClick={charger} disabled={loading} className="h-9 text-xs sm:mt-[22px]">
             <RotateCcw className={cn("size-3.5", loading && "animate-spin motion-reduce:animate-none")} aria-hidden />
             Actualiser
           </Button>
         </div>
       </Card>
 
-      {/* Indicateurs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      {/* Indicateurs du jour */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <Indicateur icon={Users} libelle="Employés" valeur={stats?.employes} loading={loading} />
-        <Indicateur icon={UserCheck} libelle="Jours avec pointage" valeur={stats?.presences} loading={loading} />
-        <Indicateur icon={UserX} libelle="Jours sans pointage" valeur={stats?.absences} loading={loading} ton="alerte" />
-        <Indicateur icon={Fingerprint} libelle="Pointages enregistrés" valeur={stats?.pointages} loading={loading} />
+        <Indicateur icon={UserCheck} libelle="Avec pointage ce jour" valeur={stats?.presences} loading={loading} />
+        <Indicateur icon={UserX} libelle="Sans pointage ce jour" valeur={stats?.absences} loading={loading} alerte />
       </div>
 
       {avertissement && (
@@ -396,15 +359,17 @@ export function PresenceJournaliere() {
       <Card className="overflow-hidden bg-surface shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-3">
           <div className="text-sm font-bold text-foreground">
-            {debutAffiche
-              ? unSeulJour
-                ? dateLongue(debutAffiche)
-                : `Du ${dateLongue(debutAffiche)} au ${dateLongue(finAffiche)}`
-              : "Chargement..."}
+            {jourAffiche ? `Rapport du ${dateLongue(jourAffiche)}` : "Chargement..."}
+            {jourAffiche && (
+              <span className="ml-2 font-normal text-muted-foreground">
+                (cumul mensuel du 1er au {dateLongue(jourAffiche)})
+              </span>
+            )}
           </div>
-          {stats && stats.lignes > 0 && (
+          {stats && stats.employes > 0 && (
             <span className="text-xs text-muted-foreground">
-              Lignes {(page - 1) * TAILLE_PAGE + 1} à {Math.min(page * TAILLE_PAGE, stats.lignes)} sur {stats.lignes}
+              Employés {(page - 1) * TAILLE_PAGE + 1} à {Math.min(page * TAILLE_PAGE, stats.employes)} sur{" "}
+              {stats.employes}
             </span>
           )}
         </div>
@@ -413,11 +378,17 @@ export function PresenceJournaliere() {
           <table className="w-full min-w-[1400px] border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10">
               <tr>
-                {COLONNES_PRESENCE.map((c) => (
+                {COLONNES_PRESENCE.map((c, i) => (
                   <th
                     key={c}
                     scope="col"
-                    className="border border-sky-300 bg-sky-200 px-2.5 py-2 align-bottom text-[11px] font-semibold leading-tight text-slate-900 dark:border-sky-800 dark:bg-sky-900 dark:text-sky-50"
+                    className={cn(
+                      "border px-2.5 py-2 align-bottom text-[11px] font-semibold leading-tight text-slate-900 dark:text-sky-50",
+                      // Colonnes J et K (mensuel) teintées en vert, comme dans le document client
+                      i >= 9
+                        ? "border-emerald-300 bg-emerald-200 dark:border-emerald-800 dark:bg-emerald-900"
+                        : "border-sky-300 bg-sky-200 dark:border-sky-800 dark:bg-sky-900",
+                    )}
                   >
                     {c}
                   </th>
@@ -444,17 +415,14 @@ export function PresenceJournaliere() {
               ) : lignes.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="py-14 text-center text-sm text-muted-foreground">
-                    Aucun employé ne correspond à ces critères pour cette période.
+                    Aucun employé ne correspond à ces critères.
                   </td>
                 </tr>
               ) : (
                 lignes.map((l) => {
                   const sans = l.nb === 0;
                   return (
-                    <tr
-                      key={`${l.emp_id}-${l.date}`}
-                      className={cn("hover:bg-primary/5", sans && "text-muted-foreground")}
-                    >
+                    <tr key={l.emp_id} className={cn("hover:bg-primary/5", sans && "text-muted-foreground")}>
                       <Td className="font-mono font-semibold text-primary">{l.emp_id}</Td>
                       <Td>{l.prenom}</Td>
                       <Td>{l.nom}</Td>
@@ -466,8 +434,8 @@ export function PresenceJournaliere() {
                       <Td className={cn("whitespace-nowrap tabular-nums", l.minutes > 0 && "font-semibold text-foreground")}>
                         {duree(l.minutes)}
                       </Td>
-                      <Td className="tabular-nums">{l.jours_mois}</Td>
-                      <Td className="whitespace-nowrap font-semibold tabular-nums text-foreground">
+                      <Td className="bg-emerald-500/5 tabular-nums">{l.jours_mois}</Td>
+                      <Td className="whitespace-nowrap bg-emerald-500/5 font-semibold tabular-nums text-foreground">
                         {duree(l.minutes_mois)}
                       </Td>
                     </tr>
@@ -478,7 +446,7 @@ export function PresenceJournaliere() {
           </table>
         </div>
 
-        {stats && stats.lignes > TAILLE_PAGE && (
+        {stats && stats.employes > TAILLE_PAGE && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
             <span>
               Page {page} sur {totalPages}
@@ -507,11 +475,18 @@ export function PresenceJournaliere() {
         )}
       </Card>
 
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Temps de pointage : du premier au dernier pointage d&apos;un poste (au plus 16 h), compté le jour où le poste
-        commence, y compris pour un poste de nuit. Un pointage seul vaut 0 h 00. Les totaux du mois portent sur le mois
-        complet de la date. « {VIDE} » : aucun pointage correspondant.
-      </p>
+      <ul className="list-disc space-y-1 pl-5 text-[11px] leading-relaxed text-muted-foreground">
+        <li>
+          Colonnes E à I : le jour choisi uniquement. « Le temps le plus tard » est la fin du poste commencé ce jour,
+          le lendemain matin pour un poste de nuit. « {VIDE} » : pas de pointage correspondant.
+        </li>
+        <li>
+          Colonnes J et K : du 1er du mois au jour choisi. P1, P2, P3 et journée de 12h : 8h. Horaire Normal :
+          8h10 le lundi, 7h40 du mardi au vendredi, 2h40 le samedi. Un seul pointage : 8h forfaitaires. Sortie
+          anticipée : durée réelle. Pas d&apos;heures supplémentaires.
+        </li>
+        <li>K n&apos;est donc pas la somme des colonnes I. Deux badgeages à moins de 5 minutes comptent pour un seul.</li>
+      </ul>
     </div>
   );
 }
@@ -525,20 +500,20 @@ function Indicateur({
   libelle,
   valeur,
   loading,
-  ton,
+  alerte,
 }: {
   icon: typeof Users;
   libelle: string;
   valeur: number | undefined;
   loading: boolean;
-  ton?: "alerte";
+  alerte?: boolean;
 }) {
   return (
     <Card className="flex items-center gap-3 bg-surface p-4 shadow-xs">
       <div
         className={cn(
           "flex size-10 shrink-0 items-center justify-center rounded-md",
-          ton === "alerte" ? "bg-danger-soft text-danger" : "bg-primary/10 text-primary",
+          alerte ? "bg-danger-soft text-danger" : "bg-primary/10 text-primary",
         )}
       >
         <Icon className="size-5" aria-hidden />

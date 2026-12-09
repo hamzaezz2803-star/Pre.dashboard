@@ -94,11 +94,11 @@ export const NAV_SECTIONS: NavSection[] = [
       },
       {
         id: "presence-journaliere",
-        label: "Présence journalière & mensuelle",
+        label: "Rapport de pointage",
         href: "/presence-journaliere",
         icon: CalendarDays,
         allowedRoles: ["super_admin", "admin"],
-        description: "Pointages du jour et totaux du mois, export Excel / PDF",
+        description: "Jour J et cumul du mois, export Excel / PDF",
       },
     ],
   },
