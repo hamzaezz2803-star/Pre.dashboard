@@ -3,25 +3,35 @@ import { departementNomAutorise, exigerRoleAvecPerimetre } from '@/lib/perimetre
 import { resoudreNomsDescendants } from '@/lib/departements';
 import {
   calculerPresenceJournaliere,
-  dernierMoisDisponible,
-  EXPORT_EMPLOYES_MAX,
+  dernierJourDisponible,
+  EXPORT_LIGNES_MAX,
+  PERIODE_JOURS_MAX,
   TAILLE_PAGE_DEFAUT,
   TAILLE_PAGE_MAX,
 } from '@/lib/presence-journaliere';
 import { ipClient, verifierLimite } from '@/lib/rate-limit';
 
-const MOIS = /^(\d{4})-(0[1-9]|1[0-2])$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const STATUTS = new Set(['all', 'present', 'absent']);
 const DEPARTEMENT_MAX = 200;
 const RECHERCHE_MAX = 100;
-const PAGE_MAX = 10000;
+const PAGE_MAX = 100000;
+
+/** Date ISO réelle (refuse 2026-02-31) → millisecondes UTC, sinon null. */
+function dateValide(texte) {
+  if (!ISO_DATE.test(texte)) return null;
+  const ms = Date.parse(`${texte}T00:00:00Z`);
+  if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 10) !== texte) return null;
+  return ms;
+}
 
 /**
- * GET /api/presence-journaliere?mois=YYYY-MM&departement=...&q=...&page=1&taille=25
- * GET /api/presence-journaliere?mois=YYYY-MM&export=1   (tous les employés, plafonnés)
+ * GET /api/presence-journaliere?debut=YYYY-MM-DD&fin=YYYY-MM-DD&departement=...&q=...
+ *     &statut=all|present|absent&page=1&taille=50
+ * GET ...&export=1   (toutes les lignes, plafonnées)
  *
- * État « Présence journalière & mensuelle » : une ligne par employé et par jour pointé,
- * avec les totaux mensuels de l'employé. Réservé aux admin / super_admin, limité au
- * périmètre de départements de l'utilisateur.
+ * État « Présence journalière & mensuelle » : une ligne par employé et par jour, avec les
+ * totaux du mois. Réservé aux admin / super_admin, limité au périmètre de départements.
  */
 export async function GET(request) {
   const auth = await exigerRoleAvecPerimetre('admin', 'super_admin');
@@ -44,17 +54,16 @@ export async function GET(request) {
 
   try {
     const { searchParams } = new URL(request.url);
-    let mois = searchParams.get('mois')?.trim() || '';
+    let debut = searchParams.get('debut')?.trim() || '';
+    let fin = searchParams.get('fin')?.trim() || '';
     const departement = searchParams.get('departement')?.trim() || '';
     const q = searchParams.get('q')?.trim() || '';
+    const statut = searchParams.get('statut')?.trim() || 'all';
     const exportTout = searchParams.get('export') === '1';
     const page = Number.parseInt(searchParams.get('page') || '1', 10);
     const taille = Number.parseInt(searchParams.get('taille') || String(TAILLE_PAGE_DEFAUT), 10);
 
-    if (mois && !MOIS.test(mois)) {
-      return NextResponse.json({ error: 'Mois invalide (YYYY-MM attendu).' }, { status: 400 });
-    }
-    if (departement.length > DEPARTEMENT_MAX || q.length > RECHERCHE_MAX) {
+    if (departement.length > DEPARTEMENT_MAX || q.length > RECHERCHE_MAX || !STATUTS.has(statut)) {
       return NextResponse.json({ error: 'Paramètres invalides.' }, { status: 400 });
     }
     if (!Number.isInteger(page) || page < 1 || page > PAGE_MAX) {
@@ -64,9 +73,28 @@ export async function GET(request) {
       return NextResponse.json({ error: 'Taille de page invalide.' }, { status: 400 });
     }
 
-    // Sans mois demandé : le mois du dernier pointage visible (sinon le mois courant)
-    if (!mois) {
-      mois = (await dernierMoisDisponible(auth.perimetre)) || new Date().toISOString().slice(0, 7);
+    // Sans période : le dernier jour ayant des pointages visibles (sinon aujourd'hui)
+    if (!debut && !fin) {
+      const jour = (await dernierJourDisponible(auth.perimetre)) || new Date().toISOString().slice(0, 10);
+      debut = jour;
+      fin = jour;
+    }
+    if (!fin) fin = debut;
+    if (!debut) debut = fin;
+
+    const msDebut = dateValide(debut);
+    const msFin = dateValide(fin);
+    if (msDebut === null || msFin === null) {
+      return NextResponse.json({ error: 'Date invalide (YYYY-MM-DD attendu).' }, { status: 400 });
+    }
+    if (msFin < msDebut) {
+      return NextResponse.json({ error: 'La date de fin précède la date de début.' }, { status: 400 });
+    }
+    if ((msFin - msDebut) / 86_400_000 + 1 > PERIODE_JOURS_MAX) {
+      return NextResponse.json(
+        { error: `Période limitée à ${PERIODE_JOURS_MAX} jours.` },
+        { status: 400 },
+      );
     }
 
     let departements = null;
@@ -81,20 +109,23 @@ export async function GET(request) {
     }
 
     const resultat = await calculerPresenceJournaliere({
-      mois,
+      debut,
+      fin,
       perimetre: auth.perimetre,
       departements,
       q,
+      statut,
       page: exportTout ? 1 : page,
-      taille: exportTout ? EXPORT_EMPLOYES_MAX : taille,
+      taille: exportTout ? EXPORT_LIGNES_MAX : taille,
     });
 
     return NextResponse.json(
       {
-        mois,
+        debut,
+        fin,
         page: exportTout ? 1 : page,
-        taille: exportTout ? EXPORT_EMPLOYES_MAX : taille,
-        tronque: exportTout && resultat.stats.employes > EXPORT_EMPLOYES_MAX,
+        taille: exportTout ? EXPORT_LIGNES_MAX : taille,
+        tronque: exportTout && resultat.stats.lignes > EXPORT_LIGNES_MAX,
         ...resultat,
       },
       { headers: { 'Cache-Control': 'private, no-store' } },

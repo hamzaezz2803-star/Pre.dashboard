@@ -2,17 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  Clock3,
   FileSpreadsheet,
   FileText,
   Fingerprint,
   RotateCcw,
   Search,
+  UserCheck,
+  UserX,
   Users,
-  AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -20,12 +21,13 @@ import { cn } from "@/lib/utils";
 import { usePerimetre, perimetreExport } from "@/components/perimetre-context";
 import {
   COLONNES_PRESENCE,
-  dateFr,
+  VIDE,
+  dateHeure,
+  dateLongue,
+  duree,
   exportPresenceExcel,
   exportPresencePdf,
-  formatMinutes,
-  libelleMois,
-  type PresenceEmploye,
+  type PresenceLigne,
 } from "@/lib/export-presence-journaliere";
 
 interface DepartementOption {
@@ -35,50 +37,61 @@ interface DepartementOption {
 }
 
 interface Stats {
+  lignes: number;
   employes: number;
-  jours_travailles: number;
-  minutes: number;
+  presences: number;
+  absences: number;
   pointages: number;
 }
 
 interface Reponse {
-  mois: string;
+  debut: string;
+  fin: string;
   page: number;
   taille: number;
   tronque?: boolean;
   stats: Stats;
-  employes: PresenceEmploye[];
+  lignes: PresenceLigne[];
 }
 
-const TAILLE_PAGE = 25;
-const JOURS_COURTS = ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."];
+type Statut = "all" | "present" | "absent";
 
-function decalerMois(mois: string, delta: number): string {
-  const [a, m] = mois.split("-").map(Number);
-  const d = new Date(Date.UTC(a, m - 1 + delta, 1));
-  return d.toISOString().slice(0, 7);
-}
+const TAILLE_PAGE = 50;
+const PERIODE_MAX = 31;
 
-function jourSemaine(iso: string): string {
+function decalerJour(iso: string, delta: number): string {
   const [a, m, j] = iso.split("-").map(Number);
-  return JOURS_COURTS[new Date(Date.UTC(a, m - 1, j)).getUTCDay()];
+  return new Date(Date.UTC(a, m - 1, j + delta)).toISOString().slice(0, 10);
 }
 
-function construireParams(mois: string, departement: string, q: string): URLSearchParams {
+function aujourdhui(): string {
+  const d = new Date();
+  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())).toISOString().slice(0, 10);
+}
+
+function ecartJours(debut: string, fin: string): number {
+  return Math.round((Date.parse(`${fin}T00:00:00Z`) - Date.parse(`${debut}T00:00:00Z`)) / 86_400_000) + 1;
+}
+
+function construireParams(debut: string, fin: string, departement: string, q: string, statut: Statut) {
   const p = new URLSearchParams();
-  if (mois) p.set("mois", mois);
+  if (debut) p.set("debut", debut);
+  if (fin) p.set("fin", fin);
   if (departement !== "all") p.set("departement", departement);
   if (q) p.set("q", q);
+  if (statut !== "all") p.set("statut", statut);
   return p;
 }
 
 export function PresenceJournaliere() {
   const perimetre = perimetreExport(usePerimetre());
 
-  // Mois vide au premier chargement : le serveur choisit le mois du dernier pointage
-  const [mois, setMois] = useState("");
+  // Période vide au premier chargement : le serveur choisit le dernier jour pointé
+  const [debut, setDebut] = useState("");
+  const [fin, setFin] = useState("");
   const [departement, setDepartement] = useState("all");
   const [departements, setDepartements] = useState<DepartementOption[]>([]);
+  const [statut, setStatut] = useState<Statut>("all");
   const [saisie, setSaisie] = useState("");
   const [recherche, setRecherche] = useState("");
   const [page, setPage] = useState(1);
@@ -101,11 +114,11 @@ export function PresenceJournaliere() {
   }, [saisie]);
 
   const requete = useMemo(() => {
-    const p = construireParams(mois, departement, recherche);
+    const p = construireParams(debut, fin, departement, recherche, statut);
     p.set("page", String(page));
     p.set("taille", String(TAILLE_PAGE));
     return p.toString();
-  }, [mois, departement, recherche, page]);
+  }, [debut, fin, departement, recherche, statut, page]);
   const cle = `${requete}#${rechargement}`;
   const loading = cleChargee !== cle;
 
@@ -144,25 +157,32 @@ export function PresenceJournaliere() {
       .catch(() => {});
   }, []);
 
-  // Mois choisi par l'utilisateur, sinon celui retenu par le serveur au premier chargement
-  const moisAffiche = mois || donnees?.mois || "";
+  // Période choisie par l'utilisateur, sinon celle retenue par le serveur
+  const debutAffiche = debut || donnees?.debut || "";
+  const finAffiche = fin || donnees?.fin || "";
   const stats = donnees?.stats;
-  const employes = useMemo(() => donnees?.employes ?? [], [donnees]);
-  const totalPages = Math.max(1, Math.ceil((stats?.employes || 0) / TAILLE_PAGE));
+  const lignes = donnees?.lignes ?? [];
+  const totalPages = Math.max(1, Math.ceil((stats?.lignes || 0) / TAILLE_PAGE));
   const departementExport = departement !== "all" ? departement : undefined;
+  const unSeulJour = debutAffiche !== "" && debutAffiche === finAffiche;
 
-  const changerMois = (valeur: string) => {
-    if (!/^\d{4}-\d{2}$/.test(valeur)) return;
-    setMois(valeur);
+  const appliquerPeriode = (d: string, f: string) => {
+    if (!d || !f) return;
+    // Bornes remises dans l'ordre et limitées à 31 jours (même contrôle côté serveur)
+    let a = d <= f ? d : f;
+    const b = d <= f ? f : d;
+    if (ecartJours(a, b) > PERIODE_MAX) a = decalerJour(b, -(PERIODE_MAX - 1));
+    setDebut(a);
+    setFin(b);
     setPage(1);
   };
 
   const exporter = async (format: "excel" | "pdf") => {
-    if (!moisAffiche || export_) return;
+    if (!debutAffiche || export_) return;
     setExport(format);
     setAvertissement(null);
     try {
-      const p = construireParams(moisAffiche, departement, recherche);
+      const p = construireParams(debutAffiche, finAffiche, departement, recherche, statut);
       p.set("export", "1");
       const res = await fetch(`/api/presence-journaliere?${p}`);
       const data = (await res.json().catch(() => null)) as (Reponse & { error?: string }) | null;
@@ -172,13 +192,13 @@ export function PresenceJournaliere() {
       }
       if (data.tronque) {
         setAvertissement(
-          `Export limité aux ${data.employes.length} premiers employés sur ${data.stats.employes}. Filtrez par département pour tout exporter.`,
+          `Export limité aux ${data.lignes.length} premières lignes sur ${data.stats.lignes}. Réduisez la période ou filtrez par département.`,
         );
       }
       if (format === "excel") {
-        await exportPresenceExcel(data.employes, data.mois, perimetre, departementExport);
+        await exportPresenceExcel(data.lignes, data.debut, data.fin, departementExport);
       } else {
-        await exportPresencePdf(data.employes, data.mois, perimetre, departementExport);
+        await exportPresencePdf(data.lignes, data.debut, data.fin, perimetre, departementExport);
       }
     } catch {
       setAvertissement("L'export a échoué.");
@@ -187,10 +207,11 @@ export function PresenceJournaliere() {
     }
   };
 
-  const vide = !loading && !erreur && employes.length === 0;
+  const champ =
+    "h-9 rounded-md border border-border bg-surface px-3 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary";
 
   return (
-    <div className="w-full space-y-5 px-3 py-5 sm:px-6 lg:px-8 max-w-[1600px] mx-auto">
+    <div className="mx-auto w-full max-w-[1700px] space-y-5 px-3 py-5 sm:px-6 lg:px-8">
       {/* En-tête */}
       <div className="flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -202,7 +223,7 @@ export function PresenceJournaliere() {
               Présence journalière &amp; mensuelle
             </h1>
             <p className="mt-0.5 text-xs text-muted-foreground sm:text-sm">
-              Pointages de chaque jour et totaux du mois par collaborateur, issus des terminaux CVAccess.
+              Une ligne par collaborateur et par jour, avec les totaux du mois. Données des terminaux CVAccess.
             </p>
           </div>
         </div>
@@ -211,9 +232,9 @@ export function PresenceJournaliere() {
           <Button
             variant="outline"
             onClick={() => exporter("excel")}
-            disabled={!!export_ || loading || employes.length === 0}
+            disabled={!!export_ || loading || lignes.length === 0}
             className="h-9 text-xs font-semibold border-emerald-600/30 text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400"
-            title="Exporter au format du modèle Excel « Pointage journalier & mensuel »"
+            title="Exporter au format du modèle « Pointage journalier & mensuel »"
           >
             <FileSpreadsheet className="size-4 text-emerald-600" aria-hidden />
             {export_ === "excel" ? "Génération..." : "Export Excel"}
@@ -221,7 +242,7 @@ export function PresenceJournaliere() {
           <Button
             variant="outline"
             onClick={() => exporter("pdf")}
-            disabled={!!export_ || loading || employes.length === 0}
+            disabled={!!export_ || loading || lignes.length === 0}
             className="h-9 text-xs font-semibold border-rose-600/30 text-rose-700 hover:bg-rose-500/10 dark:text-rose-400"
           >
             <FileText className="size-4 text-rose-600" aria-hidden />
@@ -234,39 +255,63 @@ export function PresenceJournaliere() {
       <Card className="bg-surface p-4 shadow-xs">
         <div className="flex flex-wrap items-end gap-4">
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="pj-mois" className="text-xs font-semibold text-foreground">
-              Mois
-            </label>
+            <span className="text-xs font-semibold text-foreground">Période</span>
             <div className="flex items-center gap-1">
               <Button
                 variant="outline"
                 className="h-9 w-9 px-0"
-                onClick={() => moisAffiche && changerMois(decalerMois(moisAffiche, -1))}
-                disabled={!moisAffiche}
-                aria-label="Mois précédent"
+                onClick={() => unSeulJour && appliquerPeriode(decalerJour(debutAffiche, -1), decalerJour(debutAffiche, -1))}
+                disabled={!unSeulJour || loading}
+                aria-label="Jour précédent"
+                title="Jour précédent"
               >
                 <ChevronLeft className="size-4" />
               </Button>
               <input
-                id="pj-mois"
-                type="month"
-                value={moisAffiche}
-                onChange={(e) => changerMois(e.target.value)}
-                className="h-9 rounded-md border border-border bg-surface px-3 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                type="date"
+                aria-label="Date de début"
+                value={debutAffiche}
+                onChange={(e) => e.target.value && appliquerPeriode(e.target.value, finAffiche || e.target.value)}
+                className={cn(champ, "font-mono")}
+              />
+              <span className="px-1 text-xs text-muted-foreground">au</span>
+              <input
+                type="date"
+                aria-label="Date de fin"
+                value={finAffiche}
+                onChange={(e) => e.target.value && appliquerPeriode(debutAffiche || e.target.value, e.target.value)}
+                className={cn(champ, "font-mono")}
               />
               <Button
                 variant="outline"
                 className="h-9 w-9 px-0"
-                onClick={() => moisAffiche && changerMois(decalerMois(moisAffiche, 1))}
-                disabled={!moisAffiche}
-                aria-label="Mois suivant"
+                onClick={() => unSeulJour && appliquerPeriode(decalerJour(debutAffiche, 1), decalerJour(debutAffiche, 1))}
+                disabled={!unSeulJour || loading}
+                aria-label="Jour suivant"
+                title="Jour suivant"
               >
                 <ChevronRight className="size-4" />
               </Button>
             </div>
+            <div className="flex flex-wrap gap-1.5 text-[11px]">
+              {[
+                { l: "Aujourd'hui", f: () => appliquerPeriode(aujourdhui(), aujourdhui()) },
+                { l: "Hier", f: () => appliquerPeriode(decalerJour(aujourdhui(), -1), decalerJour(aujourdhui(), -1)) },
+                { l: "7 derniers jours", f: () => appliquerPeriode(decalerJour(aujourdhui(), -6), aujourdhui()) },
+              ].map((b) => (
+                <button
+                  key={b.l}
+                  type="button"
+                  onClick={b.f}
+                  className="rounded bg-muted px-2 py-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+                >
+                  {b.l}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5 self-start">
             <label htmlFor="pj-dept" className="text-xs font-semibold text-foreground">
               Département
             </label>
@@ -277,7 +322,7 @@ export function PresenceJournaliere() {
                 setDepartement(e.target.value);
                 setPage(1);
               }}
-              className="h-9 max-w-64 rounded-md border border-border bg-surface px-3 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+              className={cn(champ, "max-w-64")}
             >
               <option value="all">Tous les départements</option>
               {departements.map((d) => (
@@ -288,7 +333,26 @@ export function PresenceJournaliere() {
             </select>
           </div>
 
-          <div className="flex min-w-56 flex-1 flex-col gap-1.5 sm:max-w-80">
+          <div className="flex flex-col gap-1.5 self-start">
+            <label htmlFor="pj-statut" className="text-xs font-semibold text-foreground">
+              Afficher
+            </label>
+            <select
+              id="pj-statut"
+              value={statut}
+              onChange={(e) => {
+                setStatut(e.target.value as Statut);
+                setPage(1);
+              }}
+              className={champ}
+            >
+              <option value="all">Tous les employés</option>
+              <option value="present">Avec pointage</option>
+              <option value="absent">Sans pointage</option>
+            </select>
+          </div>
+
+          <div className="flex min-w-56 flex-1 flex-col gap-1.5 self-start sm:max-w-72">
             <label htmlFor="pj-q" className="text-xs font-semibold text-foreground">
               Recherche
             </label>
@@ -301,28 +365,23 @@ export function PresenceJournaliere() {
                 maxLength={100}
                 onChange={(e) => setSaisie(e.target.value)}
                 placeholder="ID, prénom ou nom"
-                className="h-9 w-full rounded-md border border-border bg-surface pl-8 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                className={cn(champ, "w-full pl-8")}
               />
             </div>
           </div>
 
-          <Button variant="outline" onClick={charger} disabled={loading} className="h-9 text-xs">
-            <RotateCcw className={cn("size-3.5", loading && "animate-spin")} aria-hidden />
+          <Button variant="outline" onClick={charger} disabled={loading} className="h-9 self-start text-xs sm:mt-[22px]">
+            <RotateCcw className={cn("size-3.5", loading && "animate-spin motion-reduce:animate-none")} aria-hidden />
             Actualiser
           </Button>
         </div>
       </Card>
 
-      {/* Indicateurs du mois */}
+      {/* Indicateurs */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Indicateur icon={Users} libelle="Employés ayant pointé" valeur={stats?.employes} loading={loading} />
-        <Indicateur icon={CalendarDays} libelle="Jours travaillés (total)" valeur={stats?.jours_travailles} loading={loading} />
-        <Indicateur
-          icon={Clock3}
-          libelle="Heures travaillées (total)"
-          valeur={stats ? `${formatMinutes(stats.minutes)} h` : undefined}
-          loading={loading}
-        />
+        <Indicateur icon={Users} libelle="Employés" valeur={stats?.employes} loading={loading} />
+        <Indicateur icon={UserCheck} libelle="Jours avec pointage" valeur={stats?.presences} loading={loading} />
+        <Indicateur icon={UserX} libelle="Jours sans pointage" valeur={stats?.absences} loading={loading} ton="alerte" />
         <Indicateur icon={Fingerprint} libelle="Pointages enregistrés" valeur={stats?.pointages} loading={loading} />
       </div>
 
@@ -333,33 +392,32 @@ export function PresenceJournaliere() {
         </div>
       )}
 
-      {/* Tableau */}
+      {/* Tableau au format du modèle client */}
       <Card className="overflow-hidden bg-surface shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-3">
           <div className="text-sm font-bold text-foreground">
-            {moisAffiche ? `Mois de ${libelleMois(moisAffiche)}` : "Chargement..."}
+            {debutAffiche
+              ? unSeulJour
+                ? dateLongue(debutAffiche)
+                : `Du ${dateLongue(debutAffiche)} au ${dateLongue(finAffiche)}`
+              : "Chargement..."}
           </div>
-          {stats && stats.employes > 0 && (
+          {stats && stats.lignes > 0 && (
             <span className="text-xs text-muted-foreground">
-              Employés {(page - 1) * TAILLE_PAGE + 1} à {Math.min(page * TAILLE_PAGE, stats.employes)} sur{" "}
-              {stats.employes}
+              Lignes {(page - 1) * TAILLE_PAGE + 1} à {Math.min(page * TAILLE_PAGE, stats.lignes)} sur {stats.lignes}
             </span>
           )}
         </div>
 
-        <div className={cn("w-full overflow-x-auto transition-opacity", loading && donnees && "opacity-60")}>
-          <table className="w-full min-w-[1280px] border-collapse text-left text-xs">
+        <div className={cn("max-h-[70vh] w-full overflow-auto", loading && donnees && "opacity-60")}>
+          <table className="w-full min-w-[1400px] border-collapse text-left text-xs">
             <thead className="sticky top-0 z-10">
-              <tr className="bg-primary text-primary-foreground">
-                {COLONNES_PRESENCE.map((c, i) => (
+              <tr>
+                {COLONNES_PRESENCE.map((c) => (
                   <th
                     key={c}
                     scope="col"
-                    className={cn(
-                      "border-r border-white/15 px-3 py-2.5 align-middle text-[11px] font-semibold leading-tight last:border-r-0",
-                      i >= 4 && i !== 9 ? "text-center" : "text-left",
-                      i >= 10 && "bg-primary-hover",
-                    )}
+                    className="border border-sky-300 bg-sky-200 px-2.5 py-2 align-bottom text-[11px] font-semibold leading-tight text-slate-900 dark:border-sky-800 dark:bg-sky-900 dark:text-sky-50"
                   >
                     {c}
                   </th>
@@ -369,37 +427,58 @@ export function PresenceJournaliere() {
             <tbody>
               {erreur ? (
                 <tr>
-                  <td colSpan={12} className="py-14 text-center text-sm text-danger">
+                  <td colSpan={11} className="py-14 text-center text-sm text-danger">
                     {erreur}
                   </td>
                 </tr>
               ) : loading && !donnees ? (
-                Array.from({ length: 6 }).map((_, i) => (
-                  <tr key={i} className="border-b border-border">
-                    {Array.from({ length: 12 }).map((__, k) => (
-                      <td key={k} className="px-3 py-3">
+                Array.from({ length: 8 }).map((_, i) => (
+                  <tr key={i}>
+                    {Array.from({ length: 11 }).map((__, k) => (
+                      <td key={k} className="border border-border px-2.5 py-2">
                         <div className="h-3 animate-pulse rounded bg-muted motion-reduce:animate-none" />
                       </td>
                     ))}
                   </tr>
                 ))
-              ) : vide ? (
+              ) : lignes.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-14 text-center text-sm text-muted-foreground">
-                    Aucun pointage pour {moisAffiche ? libelleMois(moisAffiche) : "ce mois"}
-                    {recherche || departement !== "all" ? " avec ces filtres" : ""}.
+                  <td colSpan={11} className="py-14 text-center text-sm text-muted-foreground">
+                    Aucun employé ne correspond à ces critères pour cette période.
                   </td>
                 </tr>
               ) : (
-                employes.map((e, idx) => (
-                  <LignesEmploye key={e.emp_id} employe={e} pair={idx % 2 === 0} />
-                ))
+                lignes.map((l) => {
+                  const sans = l.nb === 0;
+                  return (
+                    <tr
+                      key={`${l.emp_id}-${l.date}`}
+                      className={cn("hover:bg-primary/5", sans && "text-muted-foreground")}
+                    >
+                      <Td className="font-mono font-semibold text-primary">{l.emp_id}</Td>
+                      <Td>{l.prenom}</Td>
+                      <Td>{l.nom}</Td>
+                      <Td className="whitespace-nowrap">{l.departement}</Td>
+                      <Td className="whitespace-nowrap">{dateLongue(l.date)}</Td>
+                      <Td className={cn("tabular-nums", sans && "font-semibold text-danger")}>{l.nb}</Td>
+                      <Td className="whitespace-nowrap font-mono tabular-nums">{dateHeure(l.premier)}</Td>
+                      <Td className="whitespace-nowrap font-mono tabular-nums">{dateHeure(l.dernier)}</Td>
+                      <Td className={cn("whitespace-nowrap tabular-nums", l.minutes > 0 && "font-semibold text-foreground")}>
+                        {duree(l.minutes)}
+                      </Td>
+                      <Td className="tabular-nums">{l.jours_mois}</Td>
+                      <Td className="whitespace-nowrap font-semibold tabular-nums text-foreground">
+                        {duree(l.minutes_mois)}
+                      </Td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
 
-        {stats && stats.employes > TAILLE_PAGE && (
+        {stats && stats.lignes > TAILLE_PAGE && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
             <span>
               Page {page} sur {totalPages}
@@ -429,12 +508,16 @@ export function PresenceJournaliere() {
       </Card>
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Heures travaillées : somme des périodes allant d&apos;une entrée (ou d&apos;une reprise après pause) au
-        pointage suivant, y compris pour un poste de nuit terminé le lendemain. Un jour qui ne contient que la
-        sortie d&apos;un poste de nuit n&apos;est pas compté comme un jour travaillé supplémentaire.
+        Temps de pointage : du premier au dernier pointage d&apos;un poste (au plus 16 h), compté le jour où le poste
+        commence, y compris pour un poste de nuit. Un pointage seul vaut 0 h 00. Les totaux du mois portent sur le mois
+        complet de la date. « {VIDE} » : aucun pointage correspondant.
       </p>
     </div>
   );
+}
+
+function Td({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <td className={cn("border border-border px-2.5 py-1.5 align-bottom", className)}>{children}</td>;
 }
 
 function Indicateur({
@@ -442,15 +525,22 @@ function Indicateur({
   libelle,
   valeur,
   loading,
+  ton,
 }: {
   icon: typeof Users;
   libelle: string;
-  valeur: number | string | undefined;
+  valeur: number | undefined;
   loading: boolean;
+  ton?: "alerte";
 }) {
   return (
     <Card className="flex items-center gap-3 bg-surface p-4 shadow-xs">
-      <div className="flex size-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+      <div
+        className={cn(
+          "flex size-10 shrink-0 items-center justify-center rounded-md",
+          ton === "alerte" ? "bg-danger-soft text-danger" : "bg-primary/10 text-primary",
+        )}
+      >
         <Icon className="size-5" aria-hidden />
       </div>
       <div className="min-w-0">
@@ -458,76 +548,9 @@ function Indicateur({
         {loading && valeur === undefined ? (
           <div className="mt-1 h-6 w-16 animate-pulse rounded bg-muted motion-reduce:animate-none" />
         ) : (
-          <div className="text-xl font-bold tabular-nums text-foreground">{valeur ?? 0}</div>
+          <div className="text-xl font-bold tabular-nums text-foreground">{(valeur ?? 0).toLocaleString("fr-FR")}</div>
         )}
       </div>
     </Card>
-  );
-}
-
-/** Lignes d'un employé : colonnes employé et totaux du mois fusionnés sur ses jours. */
-function LignesEmploye({ employe: e, pair }: { employe: PresenceEmploye; pair: boolean }) {
-  const n = e.jours.length;
-  const fond = pair ? "bg-surface" : "bg-muted/25";
-  const fusion = "border-r border-border align-top px-3 py-2.5";
-
-  return (
-    <>
-      {e.jours.map((j, i) => (
-        <tr
-          key={j.date}
-          className={cn(fond, i === n - 1 ? "border-b-2 border-border" : "border-b border-border/60")}
-        >
-          {i === 0 && (
-            <>
-              <td rowSpan={n} className={cn(fusion, "font-mono font-semibold text-primary")}>
-                {e.emp_id}
-              </td>
-              <td rowSpan={n} className={cn(fusion, "font-medium text-foreground")}>
-                {e.prenom || "-"}
-              </td>
-              <td rowSpan={n} className={cn(fusion, "font-medium text-foreground")}>
-                {e.nom || "-"}
-              </td>
-              <td rowSpan={n} className={cn(fusion, "text-muted-foreground")}>
-                {e.departement}
-              </td>
-            </>
-          )}
-          <td className="whitespace-nowrap px-3 py-2 text-center tabular-nums text-foreground">
-            <span className="mr-1.5 text-muted-foreground">{jourSemaine(j.date)}</span>
-            {dateFr(j.date)}
-          </td>
-          <td className="px-3 py-2 text-center tabular-nums">{j.nb}</td>
-          <td className="px-3 py-2 text-center font-mono tabular-nums text-foreground">{j.premier ?? "-"}</td>
-          <td className="px-3 py-2 text-center font-mono tabular-nums text-foreground">{j.dernier ?? "-"}</td>
-          <td className="px-3 py-2">
-            <div className="flex flex-wrap justify-center gap-1">
-              {j.heures.map((h, k) => (
-                <span
-                  key={k}
-                  className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-foreground"
-                >
-                  {h}
-                </span>
-              ))}
-            </div>
-          </td>
-          <td className="border-r border-border px-3 py-2 text-muted-foreground">{j.points || "-"}</td>
-          {i === 0 && (
-            <>
-              <td rowSpan={n} className="border-r border-border bg-primary/5 px-3 py-2.5 text-center align-middle">
-                <span className="text-base font-bold tabular-nums text-foreground">{e.jours_travailles}</span>
-                <span className="ml-1 text-muted-foreground">j</span>
-              </td>
-              <td rowSpan={n} className="bg-primary/5 px-3 py-2.5 text-center align-middle">
-                <span className="text-base font-bold tabular-nums text-primary">{formatMinutes(e.minutes_mois)}</span>
-                <span className="ml-1 text-muted-foreground">h</span>
-              </td>
-            </>
-          )}
-        </tr>
-      ))}
-    </>
   );
 }
